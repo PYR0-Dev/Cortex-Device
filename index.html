@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cortex MT rebuild guide</title>
+<style>
+  :root { --bg:#fff; --text:#1f2328; --line:#d8dce1; --head:#f4f6f8; --link:#1f5fbf; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#000000; --text:#e6e7e9; --line:#3a3e44; --head:#1f1f1f; --link:#8ab4f8; }
+  }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:16px/1.6 system-ui, "Segoe UI", sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:40px 16px 80px; }
+  h1 { font-size:2rem; line-height:1.2; margin:0 0 32px; }
+  h2 { font-size:1.35rem; line-height:1.3; margin:40px 0 12px; }
+  table { width:100%; border-collapse:collapse; margin:12px 0; }
+  th, td { border:1px solid var(--line); padding:8px 12px; text-align:left; vertical-align:top; }
+  th { background:var(--head); }
+  ul, ol { padding-left:24px; }
+  li { margin:4px 0; }
+  code { background:var(--head); border-radius:4px; padding:1px 5px; font-size:.9em; overflow-wrap:anywhere; }
+  @media print { :root { --bg:#fff; --text:#000; --line:#999; --head:#eee; } h2 { break-after:avoid; } tr { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<main>
+<h1>Cortex MT rebuild guide</h1>
+
+<h2>Save these first</h2>
+<ul>
+  <li>Copy the whole folder <code>Documents\Arduino\Cortex_MT</code> somewhere safe. It needs both <code>Cortex_MT.ino</code> and <code>SimpleClock.h</code>. The code is <strong>not</strong> inside this guide.</li>
+  <li>Take a photo of the build before you pull it apart.</li>
+</ul>
+
+<h2>Parts</h2>
+<table>
+  <tr><th>Qty</th><th>Part</th></tr>
+  <tr><td>1</td><td>ELEGOO Uno R3 + USB cable</td></tr>
+  <tr><td>1</td><td>Big breadboard (63 rows)</td></tr>
+  <tr><td>1</td><td>LCD1602 screen (16 pins)</td></tr>
+  <tr><td>1</td><td>Ultrasonic sensor (4 pins)</td></tr>
+  <tr><td>1</td><td>Passive buzzer</td></tr>
+  <tr><td>1</td><td>Joystick module</td></tr>
+  <tr><td>2</td><td>Photoresistors (zigzag disc)</td></tr>
+  <tr><td>2</td><td>10k resistors: brown, black, black, red, brown</td></tr>
+  <tr><td>24</td><td>Male to male wires</td></tr>
+  <tr><td>5</td><td>Female to male wires (joystick)</td></tr>
+</table>
+
+<h2>Rules</h2>
+<ul>
+  <li>USB <strong>unplugged</strong> while wiring.</li>
+  <li>In one row, A to E are connected, and F to J are connected.</li>
+  <li>Use one red (+) and one blue (−) line, same side, for everything.</li>
+</ul>
+
+<h2>1. Power</h2>
+<table>
+  <tr><th>From</th><th>To</th></tr>
+  <tr><td>Arduino 5V</td><td>red (+) line</td></tr>
+  <tr><td>Arduino GND</td><td>blue (−) line</td></tr>
+</table>
+
+<h2>2. Screen</h2>
+<p>Pins go in <strong>A1 to A16</strong> (VSS in row 1, K in row 16).</p>
+<table>
+  <tr><th>From</th><th>To</th></tr>
+  <tr><td>B1 (VSS)</td><td>blue</td></tr>
+  <tr><td>B2 (VDD)</td><td>red</td></tr>
+  <tr><td>B3 (V0, contrast)</td><td>blue</td></tr>
+  <tr><td>B4 (RS)</td><td>Arduino 7</td></tr>
+  <tr><td>B5 (RW)</td><td>blue</td></tr>
+  <tr><td>B6 (E)</td><td>Arduino 8</td></tr>
+  <tr><td>B11 (D4)</td><td>Arduino 9</td></tr>
+  <tr><td>B12 (D5)</td><td>Arduino 10</td></tr>
+  <tr><td>B13 (D6)</td><td>Arduino 11</td></tr>
+  <tr><td>B14 (D7)</td><td>Arduino 12</td></tr>
+  <tr><td>B15 (A, backlight +)</td><td>red</td></tr>
+  <tr><td>B16 (K, backlight −)</td><td>blue</td></tr>
+</table>
+<p>Rows 7 to 10 stay empty. B, C, D or E of the same row all work.</p>
+
+<h2>3. Ultrasonic sensor</h2>
+<p>Pins go in <strong>A44 to A47</strong>, eyes facing outward.</p>
+<table>
+  <tr><th>From</th><th>To</th></tr>
+  <tr><td>B44 (VCC)</td><td>red</td></tr>
+  <tr><td>B45 (Trig)</td><td>Arduino 2</td></tr>
+  <tr><td>B46 (Echo)</td><td>Arduino 3</td></tr>
+  <tr><td>B47 (GND)</td><td>blue</td></tr>
+</table>
+
+<h2>4. Buzzer</h2>
+<p>Long leg in <strong>E60</strong>, short leg in <strong>E63</strong>.</p>
+<table>
+  <tr><th>From</th><th>To</th></tr>
+  <tr><td>B60</td><td>Arduino 5</td></tr>
+  <tr><td>B63</td><td>blue</td></tr>
+</table>
+
+<h2>5. Joystick</h2>
+<p>Female end on the joystick pin.</p>
+<table>
+  <tr><th>Joystick pin</th><th>To</th></tr>
+  <tr><td>GND</td><td>blue</td></tr>
+  <tr><td>+5V</td><td>red</td></tr>
+  <tr><td>VRx</td><td>Arduino A0</td></tr>
+  <tr><td>VRy</td><td>Arduino A1</td></tr>
+  <tr><td>SW</td><td>Arduino 4</td></tr>
+</table>
+
+<h2>6. Light meter</h2>
+<table>
+  <tr><th>Part or wire</th><th>Sensor A</th><th>Sensor B</th></tr>
+  <tr><td>Photoresistor legs</td><td>J1, J2</td><td>J10, J11</td></tr>
+  <tr><td>Wire to red</td><td>F1</td><td>F10</td></tr>
+  <tr><td>10k resistor to blue</td><td>G2</td><td>G11</td></tr>
+  <tr><td>Signal wire</td><td>F2 to A2</td><td>F11 to A3</td></tr>
+</table>
+
+<h2>Test after rebuilding</h2>
+<p>Upload with board <strong>Arduino Uno</strong> and the Uno's COM port, then check:</p>
+<ol>
+  <li>Screen shows the menu.</li>
+  <li><strong>Distance:</strong> number changes with your hand, beeps when close.</li>
+  <li><strong>Sounds:</strong> a song plays.</li>
+  <li><strong>Light meter:</strong> covering both sensors drops the number. Readings looked odd under a flashlight before, so this one may still need fixing.</li>
+  <li><strong>Game:</strong> joystick moves, press shoots.</li>
+</ol>
+
+<h2>If something fails</h2>
+<ul>
+  <li>Gibberish or blank screen: look for a loose screen wire.</li>
+  <li>No echo: push in the sensor and its 4 wires.</li>
+</ul>
+</main>
+</body>
+</html>
