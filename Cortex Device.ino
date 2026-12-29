@@ -31,14 +31,25 @@ const char clock_menu_0[] PROGMEM = "Time";
 const char clock_menu_1[] PROGMEM = "Timer";
 const char clock_menu_2[] PROGMEM = "Stopwatch";
 const char clock_menu_3[] PROGMEM = "Alarm";
+const char clock_menu_4[] PROGMEM = "Tone";
 const char* const CLOCK_MENU_ITEMS[] PROGMEM = {
-  clock_menu_0, clock_menu_1, clock_menu_2, clock_menu_3
+  clock_menu_0, clock_menu_1, clock_menu_2, clock_menu_3, clock_menu_4
 };
-const uint8_t CLOCK_MENU_COUNT = 4;
+const uint8_t CLOCK_MENU_COUNT = 5;
+
+const char game_menu_0[] PROGMEM = "DOOM";
+const char game_menu_1[] PROGMEM = "Snake";
+const char* const GAME_MENU_ITEMS[] PROGMEM = {
+  game_menu_0, game_menu_1
+};
+const uint8_t GAME_MENU_COUNT = 2;
 
 // Persistent UI/input state (always needed)
 uint8_t selected = 0;
 bool inMenu = true;
+bool inGameMenu = false;
+uint8_t gameMenuSelected = 0;
+bool gameMenuPressPending = false;
 bool lastRawButton = HIGH;
 bool buttonState = HIGH;
 const bool soundOn = true;
@@ -46,13 +57,14 @@ const uint8_t BUZZER_PIN = 5;
 unsigned long lastBeepAt = 0;
 void playTone(unsigned int freq, unsigned long duration);
 void updateClockScreen();
+int nonGameJoystickStep();
 SimpleClock clock;
 uint8_t lastClockMinute = 255;
 bool gameResultPressPending = false;
 
 const uint16_t HAPPY_BIRTHDAY_N[] PROGMEM = {
   392,250, 392,250, 440,500, 392,500, 523,500, 494,1000,
-  392,250, 392,250, 440,500, 392,500, 587,500, 523,1000,
+  392,250, 392,250, 440,500, 392,500, 587,500, 523,1000, // 67 :)
   392,250, 392,250, 784,500, 659,500, 523,500, 494,500, 440,1000,
   698,250, 698,250, 659,500, 523,500, 587,500, 523,1000
 };
@@ -116,6 +128,10 @@ int songJoyHeld = 0;
 unsigned long songNextMoveAt = 0;
 unsigned long rawChangedAt = 0;
 unsigned long buttonDownAt = 0;
+bool buttonReleasedEvent = false;
+bool buttonHoldTriggered = false;
+bool mainMenuPressPending = false;
+bool soundPressPending = false;
 
 const unsigned long BUTTON_HOLD_TO_EXIT = 1000;
 
@@ -136,6 +152,25 @@ unsigned long clockMenuNextMoveAt = 0;
 unsigned long clockMenuLastBlink = 0;
 uint8_t clockMode = 0;
 bool clockMenuPressPending = false;
+bool clockToolPressPending = false;
+int8_t clockToolHeldDirection = 0;
+unsigned long clockToolNextMoveAt = 0;
+
+unsigned long timerSeconds = 60;
+unsigned long timerLastTick = 0;
+bool timerRunning = false;
+int8_t timerAdjustHeldDirection = 0;
+
+unsigned long stopwatchStartedAt = 0;
+unsigned long stopwatchElapsedMillis = 0;
+bool stopwatchRunning = false;
+
+uint8_t alarmHour = 0;
+uint8_t alarmMinute = 0;
+bool alarmEnabled = false;
+bool alarmTriggered = false;
+bool alarmInitialized = false;
+uint8_t clockToneIndex = 0;
 
 struct DistanceState {
   uint16_t readings[5];
@@ -207,10 +242,21 @@ MenuState* menu = nullptr;
 DistanceState* dist = nullptr;
 GameState* game = nullptr;
 
+const uint8_t SNAKE_MAX_CELLS = 32;
+uint8_t snakeBody[SNAKE_MAX_CELLS];
+uint8_t snakeLength = 0;
+uint8_t snakeDirection = 0; // 0=right, 1=down, 2=left, 3=up
+uint8_t snakeFood = 0;
+bool snakeActive = false;
+bool snakeGameOver = false;
+unsigned long snakeLastStep = 0;
+const unsigned long SNAKE_STEP_DELAY = 350;
+
 void unloadAllApps() {
   if (menu) { delete menu; menu = nullptr; }
   if (dist) { delete dist; dist = nullptr; }
   if (game) { delete game; game = nullptr; }
+  snakeActive = false;
 }
 
 // -------------------- General helpers --------------------
@@ -270,6 +316,7 @@ void showMenu() {
 
 bool buttonPressed() {
   bool raw = digitalRead(BUTTON_PIN);
+  buttonReleasedEvent = false;
 
   if (raw != lastRawButton) {
     lastRawButton = raw;
@@ -278,10 +325,34 @@ bool buttonPressed() {
 
   if (millis() - rawChangedAt > 25 && raw != buttonState) {
     buttonState = raw;
-    return buttonState == LOW;
+    if (buttonState == LOW) return true;
+    buttonReleasedEvent = true;
   }
 
   return false;
+}
+
+// Non-game controls use both joystick axes:
+// up or right = +1, down or left = -1.
+int nonGameJoystickStep() {
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+
+  // This joystick's raw axis polarity is reversed from its physical labels.
+  if (y > 750 || x < 250) return 1;
+  if (y < 250 || x > 750) return -1;
+  return 0;
+}
+
+// Main Menu and Clock Menu use the opposite raw polarity from the other
+// clock tools on this joystick.
+int menuClockJoystickStep() {
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+
+  if (y < 250 || x > 750) return 1;
+  if (y > 750 || x < 250) return -1;
+  return 0;
 }
 
 // -------------------- Menu controls --------------------
@@ -289,12 +360,7 @@ bool buttonPressed() {
 int menuJoystickStep() {
   if (!menu) return 0;
   unsigned long now = millis();
-  int x = analogRead(JOY_X);
-  int y = analogRead(JOY_Y);
-  int8_t direction = 0;
-
-  if (y < 250 || x > 750) direction = 1;
-  else if (y > 750 || x < 250) direction = -1;
+  int8_t direction = menuClockJoystickStep();
 
   if (direction == 0) {
     menu->heldDirection = 0;
@@ -355,12 +421,7 @@ void showClockMenu() {
 
 int clockMenuJoystickStep() {
   unsigned long now = millis();
-  int x = analogRead(JOY_X);
-  int y = analogRead(JOY_Y);
-  int8_t direction = 0;
-
-  if (y < 250 || x > 750) direction = 1;
-  else if (y > 750 || x < 250) direction = -1;
+  int8_t direction = menuClockJoystickStep();
 
   if (direction == 0) {
     clockMenuHeldDirection = 0;
@@ -396,22 +457,298 @@ void updateClockMenu() {
   }
 }
 
+void drawGameMenuName() {
+  lcd.setCursor(2, 0);
+  int length = 0;
+  char buf[15];
+  const char* ptr = (const char*)pgm_read_ptr(&GAME_MENU_ITEMS[gameMenuSelected]);
+  strncpy_P(buf, ptr, 14);
+  buf[14] = '\0';
+  length = lcd.print(buf);
+  while (length++ < 14) lcd.print(' ');
+}
+
+void showGameMenu() {
+  inMenu = false;
+  inClockMenu = false;
+  inGameMenu = true;
+  gameMenuSelected = 0;
+  gameMenuPressPending = false;
+  buttonDownAt = 0;
+  printLine_P(0, PSTR(">"));
+  drawGameMenuName();
+  printLine_P(1, PSTR("Push to open"));
+}
+
+int gameMenuJoystickStep() {
+  static int8_t heldDirection = 0;
+  static unsigned long nextMoveAt = 0;
+  unsigned long now = millis();
+  int8_t direction = menuClockJoystickStep();
+
+  if (direction == 0) {
+    heldDirection = 0;
+  } else if (direction != heldDirection) {
+    heldDirection = direction;
+    nextMoveAt = now + 400;
+    return direction;
+  } else if ((long)(now - nextMoveAt) >= 0) {
+    nextMoveAt = now + 250;
+    return direction;
+  }
+  return 0;
+}
+
+void updateGameMenu() {
+  int next = (int)gameMenuSelected + gameMenuJoystickStep();
+  if (next >= 0 && next < GAME_MENU_COUNT && next != gameMenuSelected) {
+    gameMenuSelected = (uint8_t)next;
+    drawGameMenuName();
+  }
+}
+
+const uint16_t CLOCK_TONE_FREQUENCIES[] = {880, 1200, 1600};
+const uint8_t CLOCK_TONE_COUNT = 3;
+
+void playClockAlert() {
+  tone(BUZZER_PIN, CLOCK_TONE_FREQUENCIES[clockToneIndex], 900);
+}
+
+int clockToolJoystickStep() {
+  unsigned long now = millis();
+  int8_t direction = nonGameJoystickStep();
+
+  if (direction == 0) {
+    clockToolHeldDirection = 0;
+  } else if (direction != clockToolHeldDirection) {
+    clockToolHeldDirection = direction;
+    clockToolNextMoveAt = now + 400;
+    return direction;
+  } else if ((long)(now - clockToolNextMoveAt) >= 0) {
+    clockToolNextMoveAt = now + 250;
+    return direction;
+  }
+
+  return 0;
+}
+
+int clockHorizontalStep() {
+  return nonGameJoystickStep();
+}
+
+// Timer adjustment: physical up/right increases, physical down/left decreases.
+// Each movement changes exactly 10 seconds. The joystick must return to its
+// neutral position before another movement is accepted, so holding it cannot
+// repeatedly add time.
+int timerJoystickStep() {
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+  int8_t direction = 0;
+
+  if (y < 250 || x < 250) direction = 1;
+  else if (y > 750 || x > 750) direction = -1;
+
+  if (direction == 0) {
+    timerAdjustHeldDirection = 0;
+    return 0;
+  }
+
+  if (timerAdjustHeldDirection == 0) {
+    timerAdjustHeldDirection = direction;
+    return direction;
+  }
+
+  return 0;
+}
+
+void drawTimerScreen() {
+  char line[17];
+  unsigned long minutes = timerSeconds / 60;
+  unsigned long seconds = timerSeconds % 60;
+  snprintf(line, sizeof(line), "TIMER %02lu:%02lu", minutes, seconds);
+  printLine(0, line);
+  printLine_P(1, timerRunning ? PSTR("Running") : PSTR("Click:Start"));
+}
+
+void updateTimer() {
+  unsigned long now = millis();
+
+  if (timerRunning && now - timerLastTick >= 1000) {
+    unsigned long elapsed = (now - timerLastTick) / 1000;
+    timerLastTick += elapsed * 1000;
+
+    if (elapsed >= timerSeconds) {
+      timerSeconds = 0;
+      timerRunning = false;
+      playClockAlert();
+    } else {
+      timerSeconds -= elapsed;
+    }
+  }
+
+  int step = timerJoystickStep();
+  if (!timerRunning && step != 0) {
+    long adjusted = (long)timerSeconds + step * 10L;
+    if (adjusted < 0) adjusted = 0;
+    if (adjusted > 5999) adjusted = 5999;
+    timerSeconds = (unsigned long)adjusted;
+  }
+
+  drawTimerScreen();
+}
+
+void drawStopwatchScreen() {
+  unsigned long elapsedMillis = stopwatchElapsedMillis;
+  if (stopwatchRunning) {
+    elapsedMillis += millis() - stopwatchStartedAt;
+  }
+
+  unsigned int minutes = (unsigned int)((elapsedMillis / 60000UL) % 100UL);
+  unsigned int seconds = (unsigned int)((elapsedMillis / 1000UL) % 60UL);
+  unsigned int milliseconds = (unsigned int)(elapsedMillis % 1000UL);
+  char line[17];
+  line[0] = '0' + (minutes / 10);
+  line[1] = '0' + (minutes % 10);
+  line[2] = ':';
+  line[3] = '0' + (seconds / 10);
+  line[4] = '0' + (seconds % 10);
+  line[5] = '.';
+  line[6] = '0' + (milliseconds / 100);
+  line[7] = '0' + ((milliseconds / 10) % 10);
+  line[8] = '0' + (milliseconds % 10);
+  line[9] = '\0';
+  printLine(0, line);
+  printLine_P(1, stopwatchRunning ? PSTR("Running") : PSTR("Click:Start"));
+}
+
+void updateStopwatch() {
+  clockToolJoystickStep();
+  drawStopwatchScreen();
+}
+
+void drawAlarmScreen() {
+  char line[17];
+  snprintf(line, sizeof(line), "ALARM %02u:%02u",
+           (unsigned)alarmHour, (unsigned)alarmMinute);
+  printLine(0, line);
+  printLine_P(1, alarmEnabled ? PSTR("ON") : PSTR("OFF"));
+}
+
+void updateAlarm() {
+  int step = clockHorizontalStep();
+  if (step != 0) {
+    int total = (int)alarmHour * 60 + alarmMinute + step;
+    total %= 1440;
+    if (total < 0) total += 1440;
+    alarmHour = (uint8_t)(total / 60);
+    alarmMinute = (uint8_t)(total % 60);
+    alarmTriggered = false;
+  }
+
+  SimpleClock::Time current = clock.now();
+  if (alarmEnabled && !alarmTriggered &&
+      current.hour == alarmHour && current.minute == alarmMinute) {
+    alarmTriggered = true;
+    alarmEnabled = false;
+    playClockAlert();
+  }
+
+  drawAlarmScreen();
+}
+
+void updateToneScreen() {
+  int step = clockToolJoystickStep();
+  if (step != 0) {
+    int next = (int)clockToneIndex + step;
+    if (next < 0) next = 0;
+    if (next >= CLOCK_TONE_COUNT) next = CLOCK_TONE_COUNT - 1;
+    clockToneIndex = (uint8_t)next;
+  }
+
+  char line[17];
+  snprintf(line, sizeof(line), "TONE %u", (unsigned)(clockToneIndex + 1));
+  printLine(0, line);
+  printLine_P(1, PSTR("Click:Test"));
+}
+
+void handleClockToolClick() {
+  if (clockMode == 1) {
+    if (timerRunning) {
+      timerRunning = false;
+    } else {
+      if (timerSeconds == 0) timerSeconds = 60;
+      timerRunning = true;
+      timerLastTick = millis();
+    }
+  } else if (clockMode == 2) {
+    if (stopwatchRunning) {
+      stopwatchElapsedMillis += millis() - stopwatchStartedAt;
+      stopwatchRunning = false;
+    } else {
+      stopwatchStartedAt = millis();
+      stopwatchRunning = true;
+    }
+  } else if (clockMode == 3) {
+    alarmEnabled = !alarmEnabled;
+    alarmTriggered = false;
+  } else if (clockMode == 4) {
+    playClockAlert();
+  }
+}
+
+void updateClockTool(bool pressed) {
+  if (pressed) {
+    clockToolPressPending = true;
+  } else if (buttonReleasedEvent && clockToolPressPending && !buttonHoldTriggered) {
+    clockToolPressPending = false;
+    handleClockToolClick();
+  }
+
+  if (clockMode == 0) {
+    updateClockScreen();
+  } else if (clockMode == 1) {
+    updateTimer();
+  } else if (clockMode == 2) {
+    updateStopwatch();
+  } else if (clockMode == 3) {
+    updateAlarm();
+  } else {
+    updateToneScreen();
+  }
+}
+
 void openClockItem() {
   inClockMenu = false;
   clockMode = clockSelected;
+  clockToolPressPending = false;
+  clockToolHeldDirection = 0;
 
   if (clockSelected == 0) {
     lastClockMinute = 255;
     updateClockScreen();
-    return;
+  } else if (clockSelected == 1) {
+    timerSeconds = 60;
+    timerRunning = false;
+    drawTimerScreen();
+  } else if (clockSelected == 2) {
+    stopwatchElapsedMillis = 0;
+    stopwatchRunning = false;
+    drawStopwatchScreen();
+  } else if (clockSelected == 3) {
+    if (!alarmInitialized) {
+      SimpleClock::Time current = clock.now();
+      unsigned int total = (unsigned)current.hour * 60 + current.minute + 1;
+      total %= 1440;
+      alarmHour = total / 60;
+      alarmMinute = total % 60;
+      alarmEnabled = false;
+      alarmTriggered = false;
+      alarmInitialized = true;
+    }
+    drawAlarmScreen();
+  } else {
+    updateToneScreen();
   }
-
-  char buf[17];
-  const char* ptr = (const char*)pgm_read_ptr(&CLOCK_MENU_ITEMS[clockSelected]);
-  strncpy_P(buf, ptr, 16);
-  buf[16] = '\0';
-  printLine(0, buf);
-  printLine_P(1, PSTR("Coming soon"));
 }
 
 // -------------------- Distance sensor --------------------
@@ -1285,7 +1622,7 @@ void updateGame(bool pressed) {
     if (pressed) {
       // Wait for release so a held button can still trigger menu exit.
       gameResultPressPending = true;
-    } else if (gameResultPressPending && buttonState == HIGH) {
+    } else if (gameResultPressPending && buttonReleasedEvent && !buttonHoldTriggered) {
       gameResultPressPending = false;
       if (game->currentRound < 10) {
         beginRound(game->currentRound + 1, false);
@@ -1293,7 +1630,7 @@ void updateGame(bool pressed) {
         startGame();
       }
     }
-  } else if (pressed) {
+  } else if (buttonReleasedEvent && !buttonHoldTriggered) {
     if (game->gameFinished || game->playerDead) {
       startGame();
     } else {
@@ -1313,6 +1650,140 @@ void updateGame(bool pressed) {
   }
 
   renderGame();
+}
+
+// -------------------- Snake --------------------
+
+void placeSnakeFood() {
+  uint8_t start = (uint8_t)((millis() / SNAKE_STEP_DELAY + snakeLength * 7) % SNAKE_MAX_CELLS);
+  for (uint8_t offset = 0; offset < SNAKE_MAX_CELLS; offset++) {
+    uint8_t candidate = (uint8_t)((start + offset) % SNAKE_MAX_CELLS);
+    bool occupied = false;
+    for (uint8_t i = 0; i < snakeLength; i++) {
+      if (snakeBody[i] == candidate) {
+        occupied = true;
+        break;
+      }
+    }
+    if (!occupied) {
+      snakeFood = candidate;
+      return;
+    }
+  }
+  snakeGameOver = true;
+}
+
+void renderSnake() {
+  char top[17];
+  char bottom[17];
+  for (uint8_t i = 0; i < 16; i++) {
+    top[i] = ' ';
+    bottom[i] = ' ';
+  }
+  top[16] = '\0';
+  bottom[16] = '\0';
+
+  if (snakeGameOver) {
+    if (snakeLength == SNAKE_MAX_CELLS) {
+      printLine_P(0, PSTR("Snake complete!"));
+      printLine_P(1, PSTR("Click: restart"));
+    } else {
+      printLine_P(0, PSTR("Snake game over"));
+      printLine_P(1, PSTR("Click: restart"));
+    }
+    return;
+  }
+
+  top[snakeFood % 16] = (snakeFood < 16) ? '*' : top[snakeFood % 16];
+  bottom[snakeFood % 16] = (snakeFood >= 16) ? '*' : bottom[snakeFood % 16];
+
+  for (int i = snakeLength - 1; i >= 0; i--) {
+    uint8_t cell = snakeBody[i];
+    char value = 'o';
+    if (cell < 16) top[cell] = value;
+    else bottom[cell - 16] = value;
+  }
+
+  printLine(0, top);
+  printLine(1, bottom);
+}
+
+void startSnake() {
+  snakeActive = true;
+  snakeGameOver = false;
+  snakeLength = 3;
+  snakeDirection = 0;
+  snakeBody[0] = 7;
+  snakeBody[1] = 6;
+  snakeBody[2] = 5;
+  snakeLastStep = millis();
+  placeSnakeFood();
+  renderSnake();
+}
+
+void updateSnakeDirection() {
+  int x = analogRead(JOY_X);
+  int y = analogRead(JOY_Y);
+  int8_t next = -1;
+
+  // On this joystick the physical horizontal axis is read on JOY_Y,
+  // and the physical vertical axis is read on JOY_X.
+  if (y < 350) next = 0;       // physical right
+  else if (x > 650) next = 1;  // physical down
+  else if (y > 650) next = 2;  // physical left
+  else if (x < 350) next = 3;  // physical up
+
+  if (next >= 0 && ((next + 2) % 4) != snakeDirection) {
+    snakeDirection = (uint8_t)next;
+  }
+}
+
+void stepSnake() {
+  uint8_t head = snakeBody[0];
+  uint8_t x = head % 16;
+  uint8_t y = head / 16;
+
+  if (snakeDirection == 0) x = (uint8_t)((x + 1) % 16);
+  else if (snakeDirection == 1) y = (uint8_t)((y + 1) % 2);
+  else if (snakeDirection == 2) x = (uint8_t)((x + 15) % 16);
+  else y = (uint8_t)((y + 1) % 2);
+
+  uint8_t newHead = (uint8_t)(y * 16 + x);
+  bool growing = newHead == snakeFood;
+  uint8_t collisionLimit = growing ? snakeLength : (snakeLength - 1);
+
+  for (uint8_t i = 0; i < collisionLimit; i++) {
+    if (snakeBody[i] == newHead) {
+      snakeGameOver = true;
+      return;
+    }
+  }
+
+  if (growing && snakeLength < SNAKE_MAX_CELLS) snakeLength++;
+  for (int i = snakeLength - 1; i > 0; i--) snakeBody[i] = snakeBody[i - 1];
+  snakeBody[0] = newHead;
+
+  if (growing) {
+    if (snakeLength == SNAKE_MAX_CELLS) snakeGameOver = true;
+    else placeSnakeFood();
+  }
+}
+
+void updateSnake() {
+  if (!snakeActive) return;
+
+  if (snakeGameOver) {
+    if (buttonReleasedEvent && !buttonHoldTriggered) startSnake();
+    renderSnake();
+    return;
+  }
+
+  updateSnakeDirection();
+  if (millis() - snakeLastStep >= SNAKE_STEP_DELAY) {
+    snakeLastStep = millis();
+    stepSnake();
+  }
+  renderSnake();
 }
 
 // -------------------- Main sketch --------------------
@@ -1355,10 +1826,9 @@ void updateSongPlayback() {
 // Up or right = next song, down or left = previous. Repeats when held.
 void updateSoundsScreen() {
   int x = analogRead(JOY_X);
-  int y = analogRead(JOY_Y);
   int direction = 0;
-  if (y < 250 || x > 750) direction = 1;
-  else if (y > 750 || x < 250) direction = -1;
+  if (x > 750) direction = 1;
+  else if (x < 250) direction = -1;
 
   unsigned long now = millis();
   int next = songIndex;
@@ -1394,6 +1864,25 @@ void updateClockScreen() {
   printLine(1, line);
 }
 
+void openGameItem() {
+  inGameMenu = false;
+  gameMenuPressPending = false;
+  unloadAllApps();
+
+  if (gameMenuSelected == 0) {
+    game = new GameState();
+    if (!game) {
+      showMenu();
+      return;
+    }
+    startGame();
+    printLine_P(0, PSTR("Game loading"));
+    printLine_P(1, PSTR("Enemies in 5s"));
+  } else {
+    startSnake();
+  }
+}
+
 void openItem() {
   inMenu = false;
   unloadAllApps();
@@ -1412,14 +1901,7 @@ void openItem() {
     printLine_P(0, PSTR("Sounds"));
     printLine(1, SONGS[songIndex].name);
   } else if (selected == 3) {
-    game = new GameState();
-    if (!game) {
-      showMenu();
-      return;
-    }
-    startGame();
-    printLine_P(0, PSTR("Game loading"));
-    printLine_P(1, PSTR("Enemies in 5s"));
+    showGameMenu();
   } else if (selected == 4) {
     clockSelected = 0;
     showClockMenu();
@@ -1448,13 +1930,24 @@ void loop() {
 
   if (pressed) {
     buttonDownAt = millis();
+    buttonHoldTriggered = false;
   }
   if (buttonState == HIGH) {
     buttonDownAt = 0;
   }
 
   if (inMenu) {
+    if (buttonState == LOW && buttonDownAt != 0 &&
+        millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
+      buttonHoldTriggered = true;
+      mainMenuPressPending = false;
+      return;
+    }
+
     if (pressed) {
+      mainMenuPressPending = true;
+    } else if (buttonReleasedEvent && mainMenuPressPending && !buttonHoldTriggered) {
+      mainMenuPressPending = false;
       openItem();
     } else {
       updateMenu();
@@ -1462,9 +1955,30 @@ void loop() {
     return;
   }
 
+  if (inGameMenu) {
+    if (buttonState == LOW && buttonDownAt != 0 &&
+        millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
+      buttonHoldTriggered = true;
+      gameMenuPressPending = false;
+      showMenu();
+      return;
+    }
+
+    if (pressed) {
+      gameMenuPressPending = true;
+    } else if (buttonReleasedEvent && gameMenuPressPending && !buttonHoldTriggered) {
+      gameMenuPressPending = false;
+      openGameItem();
+    } else {
+      updateGameMenu();
+    }
+    return;
+  }
+
   if (inClockMenu) {
     if (buttonState == LOW && buttonDownAt != 0 &&
         millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
+      buttonHoldTriggered = true;
       clockMenuPressPending = false;
       showMenu();
       return;
@@ -1472,7 +1986,7 @@ void loop() {
 
     if (pressed) {
       clockMenuPressPending = true;
-    } else if (clockMenuPressPending && buttonState == HIGH) {
+    } else if (clockMenuPressPending && buttonReleasedEvent && !buttonHoldTriggered) {
       clockMenuPressPending = false;
       openClockItem();
     } else {
@@ -1483,8 +1997,15 @@ void loop() {
 
   if (buttonState == LOW && buttonDownAt != 0 &&
       millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
+    buttonHoldTriggered = true;
     gameResultPressPending = false;
-    if (selected == 4) {
+    clockToolPressPending = false;
+    soundPressPending = false;
+    mainMenuPressPending = false;
+    if (selected == 3) {
+      unloadAllApps();
+      showGameMenu();
+    } else if (selected == 4) {
       showClockMenu();
     } else {
       showMenu();
@@ -1494,6 +2015,9 @@ void loop() {
 
   if (selected == 2) {
     if (pressed) {
+      soundPressPending = true;
+    } else if (buttonReleasedEvent && soundPressPending && !buttonHoldTriggered) {
+      soundPressPending = false;
       if (songPlaying) stopSong();
       else startSong();
     }
@@ -1505,8 +2029,9 @@ void loop() {
   if (selected == 0) {
     updateDistance();
   } else if (selected == 3) {
-    updateGame(pressed);
-  } else if (selected == 4 && clockMode == 0) {
-    updateClockScreen();
+    if (snakeActive) updateSnake();
+    else updateGame(pressed);
+  } else if (selected == 4) {
+    updateClockTool(pressed);
   }
 }
