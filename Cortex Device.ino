@@ -49,6 +49,8 @@ uint8_t selected = 0;
 bool inMenu = true;
 bool inGameMenu = false;
 uint8_t gameMenuSelected = 0;
+bool gameMenuNameVisible = true;
+unsigned long gameMenuLastBlink = 0;
 bool gameMenuPressPending = false;
 bool lastRawButton = HIGH;
 bool buttonState = HIGH;
@@ -120,8 +122,14 @@ const Song SONGS[] = {
   { LONDON_N, 27, "London Bridge" }
 };
 const uint8_t SONG_COUNT = 8;
+const char* const SONG_SHORT_NAMES[] = {
+  "HBday", "Xmas", "Ode", "Twinkle",
+  "Jingle", "Mary", "Row", "London"
+};
 uint8_t songIndex = 0;
 bool songPlaying = false;
+bool soundNameVisible = true;
+unsigned long soundLastBlink = 0;
 uint8_t songNote = 0;
 unsigned long noteEndAt = 0;
 int songJoyHeld = 0;
@@ -300,6 +308,7 @@ void showMenu() {
   }
   inMenu = true;
   inClockMenu = false;
+  inGameMenu = false;
   menu->nameVisible = true;
   menu->lastBlink = millis();
   buttonDownAt = 0;
@@ -307,7 +316,7 @@ void showMenu() {
   printLine_P(0, PSTR(">"));
   drawMenuName();
 
-  if (selected == 0 || (selected >= 2 && selected <= 4)) {
+  if (selected <= 4) {
     printLine_P(1, PSTR("Push to open"));
   } else {
     printLine_P(1, PSTR("Coming soon"));
@@ -315,7 +324,8 @@ void showMenu() {
 }
 
 bool buttonPressed() {
-  bool raw = digitalRead(BUTTON_PIN);
+  bool buttonRaw = digitalRead(BUTTON_PIN) == LOW;
+  bool raw = !buttonRaw;
   buttonReleasedEvent = false;
 
   if (raw != lastRawButton) {
@@ -349,9 +359,44 @@ int nonGameJoystickStep() {
 int menuClockJoystickStep() {
   int x = analogRead(JOY_X);
   int y = analogRead(JOY_Y);
+  int8_t rawDirection = 0;
 
-  if (y < 250 || x > 750) return 1;
-  if (y > 750 || x < 250) return -1;
+  if (y < 250 || x > 750) rawDirection = 1;
+  else if (y > 750 || x < 250) rawDirection = -1;
+
+  static int8_t lastRawDirection = 0;
+  static int8_t stableDirection = 0;
+  static int8_t repeatingDirection = 0;
+  static unsigned long rawChangedAt = 0;
+  static unsigned long nextMoveAt = 0;
+  unsigned long now = millis();
+
+  if (rawDirection != lastRawDirection) {
+    lastRawDirection = rawDirection;
+    rawChangedAt = now;
+  }
+
+  // Ignore short analog glitches before accepting a direction change.
+  if (now - rawChangedAt < 60) return 0;
+
+  if (stableDirection != rawDirection) {
+    stableDirection = rawDirection;
+    repeatingDirection = 0;
+    if (stableDirection == 0) return 0;
+
+    // A tap moves exactly one option as soon as the direction is stable.
+    repeatingDirection = stableDirection;
+    nextMoveAt = now + 400;
+    return stableDirection;
+  }
+
+  if (stableDirection == 0) return 0;
+
+  if ((long)(now - nextMoveAt) >= 0) {
+    nextMoveAt = now + 400;
+    return stableDirection;
+  }
+
   return 0;
 }
 
@@ -359,21 +404,7 @@ int menuClockJoystickStep() {
 
 int menuJoystickStep() {
   if (!menu) return 0;
-  unsigned long now = millis();
-  int8_t direction = menuClockJoystickStep();
-
-  if (direction == 0) {
-    menu->heldDirection = 0;
-  } else if (direction != menu->heldDirection) {
-    menu->heldDirection = direction;
-    menu->nextMoveAt = now + 400;
-    return direction;
-  } else if ((long)(now - menu->nextMoveAt) >= 0) {
-    menu->nextMoveAt = now + 250;
-    return direction;
-  }
-
-  return 0;
+  return menuClockJoystickStep();
 }
 
 void updateMenu() {
@@ -420,21 +451,7 @@ void showClockMenu() {
 }
 
 int clockMenuJoystickStep() {
-  unsigned long now = millis();
-  int8_t direction = menuClockJoystickStep();
-
-  if (direction == 0) {
-    clockMenuHeldDirection = 0;
-  } else if (direction != clockMenuHeldDirection) {
-    clockMenuHeldDirection = direction;
-    clockMenuNextMoveAt = now + 400;
-    return direction;
-  } else if ((long)(now - clockMenuNextMoveAt) >= 0) {
-    clockMenuNextMoveAt = now + 250;
-    return direction;
-  }
-
-  return 0;
+  return menuClockJoystickStep();
 }
 
 void updateClockMenu() {
@@ -460,11 +477,13 @@ void updateClockMenu() {
 void drawGameMenuName() {
   lcd.setCursor(2, 0);
   int length = 0;
-  char buf[15];
-  const char* ptr = (const char*)pgm_read_ptr(&GAME_MENU_ITEMS[gameMenuSelected]);
-  strncpy_P(buf, ptr, 14);
-  buf[14] = '\0';
-  length = lcd.print(buf);
+  if (gameMenuNameVisible) {
+    char buf[15];
+    const char* ptr = (const char*)pgm_read_ptr(&GAME_MENU_ITEMS[gameMenuSelected]);
+    strncpy_P(buf, ptr, 14);
+    buf[14] = '\0';
+    length = lcd.print(buf);
+  }
   while (length++ < 14) lcd.print(' ');
 }
 
@@ -473,6 +492,8 @@ void showGameMenu() {
   inClockMenu = false;
   inGameMenu = true;
   gameMenuSelected = 0;
+  gameMenuNameVisible = true;
+  gameMenuLastBlink = millis();
   gameMenuPressPending = false;
   buttonDownAt = 0;
   printLine_P(0, PSTR(">"));
@@ -481,28 +502,21 @@ void showGameMenu() {
 }
 
 int gameMenuJoystickStep() {
-  static int8_t heldDirection = 0;
-  static unsigned long nextMoveAt = 0;
-  unsigned long now = millis();
-  int8_t direction = menuClockJoystickStep();
-
-  if (direction == 0) {
-    heldDirection = 0;
-  } else if (direction != heldDirection) {
-    heldDirection = direction;
-    nextMoveAt = now + 400;
-    return direction;
-  } else if ((long)(now - nextMoveAt) >= 0) {
-    nextMoveAt = now + 250;
-    return direction;
-  }
-  return 0;
+  return menuClockJoystickStep();
 }
 
 void updateGameMenu() {
   int next = (int)gameMenuSelected + gameMenuJoystickStep();
   if (next >= 0 && next < GAME_MENU_COUNT && next != gameMenuSelected) {
     gameMenuSelected = (uint8_t)next;
+    gameMenuNameVisible = true;
+    gameMenuLastBlink = millis();
+    drawGameMenuName();
+  }
+
+  if (millis() - gameMenuLastBlink >= 500) {
+    gameMenuLastBlink = millis();
+    gameMenuNameVisible = !gameMenuNameVisible;
     drawGameMenuName();
   }
 }
@@ -1808,6 +1822,19 @@ void startSong() {
   noteEndAt = 0;
 }
 
+void drawSoundsScreen() {
+  char line[17];
+  if (songPlaying) {
+    snprintf(line, sizeof(line), "%s", SONG_SHORT_NAMES[songIndex]);
+  } else if (soundNameVisible) {
+    snprintf(line, sizeof(line), "> %s", SONG_SHORT_NAMES[songIndex]);
+  } else {
+    snprintf(line, sizeof(line), "> ");
+  }
+  printLine(0, line);
+  printLine_P(1, songPlaying ? PSTR("Playing...") : PSTR("Push to play"));
+}
+
 void updateSongPlayback() {
   if (!songPlaying) return;
   if (millis() < noteEndAt) return;
@@ -1825,29 +1852,21 @@ void updateSongPlayback() {
 
 // Up or right = next song, down or left = previous. Repeats when held.
 void updateSoundsScreen() {
-  int x = analogRead(JOY_X);
-  int direction = 0;
-  if (x > 750) direction = 1;
-  else if (x < 250) direction = -1;
+  int direction = menuClockJoystickStep();
+  int next = (int)songIndex + direction;
 
-  unsigned long now = millis();
-  int next = songIndex;
-  if (direction == 0) {
-    songJoyHeld = 0;
-  } else if (direction != songJoyHeld) {
-    songJoyHeld = direction;
-    songNextMoveAt = now + 400;
-    next = songIndex + direction;
-  } else if ((long)(now - songNextMoveAt) >= 0) {
-    songNextMoveAt = now + 250;
-    next = songIndex + direction;
-  }
-
-  if (next != songIndex && next >= 0 && next < SONG_COUNT) {
+  if (next >= 0 && next < SONG_COUNT && next != songIndex) {
     stopSong();
     songIndex = (uint8_t)next;
-    printLine_P(0, PSTR("Sounds"));
-    printLine(1, SONGS[songIndex].name);
+    soundNameVisible = true;
+    soundLastBlink = millis();
+    drawSoundsScreen();
+  }
+
+  if (millis() - soundLastBlink >= 500) {
+    soundLastBlink = millis();
+    soundNameVisible = !soundNameVisible;
+    drawSoundsScreen();
   }
 }
 
@@ -1883,6 +1902,29 @@ void openGameItem() {
   }
 }
 
+// -------------------- Light meter --------------------
+const uint8_t LIGHT_PIN_A = A2;
+const uint8_t LIGHT_PIN_B = A3;
+unsigned long lastLightAt = 0;
+
+void updateLightMeter() {
+  if (millis() - lastLightAt < 300) return;
+  lastLightAt = millis();
+
+  int a = map(analogRead(LIGHT_PIN_A), 0, 1023, 0, 100);
+  int b = map(analogRead(LIGHT_PIN_B), 0, 1023, 0, 100);
+  int average = (a + b) / 2;
+
+  const char* label = "Bright";
+  if (average < 25) label = "Dark";
+  else if (average < 60) label = "Dim";
+
+  char line[17];
+  printLine_P(0, PSTR("Light meter"));
+  snprintf(line, sizeof(line), "Avg %d%% %s", average, label);
+  printLine(1, line);
+}
+
 void openItem() {
   inMenu = false;
   unloadAllApps();
@@ -1895,11 +1937,16 @@ void openItem() {
     }
     printLine_P(0, PSTR("Distance:"));
     printLine_P(1, PSTR("Measuring..."));
+  } else if (selected == 1) {
+    lastLightAt = 0;
+    printLine_P(0, PSTR("Light meter"));
+    printLine_P(1, PSTR("Reading..."));
   } else if (selected == 2) {
     songIndex = 0;
+    soundNameVisible = true;
+    soundLastBlink = millis();
     stopSong();
-    printLine_P(0, PSTR("Sounds"));
-    printLine(1, SONGS[songIndex].name);
+    drawSoundsScreen();
   } else if (selected == 3) {
     showGameMenu();
   } else if (selected == 4) {
@@ -2020,9 +2067,16 @@ void loop() {
       soundPressPending = false;
       if (songPlaying) stopSong();
       else startSong();
+      drawSoundsScreen();
     }
     updateSoundsScreen();
     updateSongPlayback();
+    drawSoundsScreen();
+    return;
+  }
+
+  if (selected == 1) {
+    updateLightMeter();
     return;
   }
 
