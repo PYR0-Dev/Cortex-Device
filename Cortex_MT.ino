@@ -1,7 +1,9 @@
 #include <LiquidCrystal.h>
 #include <avr/pgmspace.h>
+#include <EEPROM.h>
 #include <math.h>
 #include <string.h>
+#include <new.h>
 #include "SimpleClock.h"
 
 // LCD pins: RS, E, D4, D5, D6, D7
@@ -17,15 +19,13 @@ const uint8_t JOY_Y = A1;
 const char menu_0[] PROGMEM = "Distance";
 const char menu_1[] PROGMEM = "Light meter";
 const char menu_2[] PROGMEM = "Sounds";
-const char menu_3[] PROGMEM = "Game";
+const char menu_3[] PROGMEM = "Games";
 const char menu_4[] PROGMEM = "Clock";
-const char menu_5[] PROGMEM = "Wi-Fi scan";
-const char menu_6[] PROGMEM = "Servo";
 
 const char* const MENU_ITEMS[] PROGMEM = {
-  menu_0, menu_1, menu_2, menu_3, menu_4, menu_5, menu_6
+  menu_0, menu_1, menu_2, menu_3, menu_4
 };
-const uint8_t MENU_COUNT = 7;
+const uint8_t MENU_COUNT = 5;
 
 const char clock_menu_0[] PROGMEM = "Time";
 const char clock_menu_1[] PROGMEM = "Timer";
@@ -39,10 +39,13 @@ const uint8_t CLOCK_MENU_COUNT = 5;
 
 const char game_menu_0[] PROGMEM = "DOOM";
 const char game_menu_1[] PROGMEM = "Snake";
+const char game_menu_2[] PROGMEM = "Reaction";
+const char game_menu_3[] PROGMEM = "Jump";
+const char game_menu_4[] PROGMEM = "Dice";
 const char* const GAME_MENU_ITEMS[] PROGMEM = {
-  game_menu_0, game_menu_1
+  game_menu_0, game_menu_1, game_menu_2, game_menu_3, game_menu_4
 };
-const uint8_t GAME_MENU_COUNT = 2;
+const uint8_t GAME_MENU_COUNT = 5;
 
 // Persistent UI/input state (always needed)
 uint8_t selected = 0;
@@ -51,95 +54,91 @@ bool inGameMenu = false;
 uint8_t gameMenuSelected = 0;
 bool gameMenuNameVisible = true;
 unsigned long gameMenuLastBlink = 0;
-bool gameMenuPressPending = false;
 bool lastRawButton = HIGH;
 bool buttonState = HIGH;
-const bool soundOn = true;
 const uint8_t BUZZER_PIN = 5;
 unsigned long lastBeepAt = 0;
+// Non-blocking multi-note SFX sequencer state (zero delay(), priority-aware)
+const uint8_t SFX_MAX_STEPS = 4;
+uint16_t sfxFreqs[SFX_MAX_STEPS];
+uint16_t sfxDurs[SFX_MAX_STEPS];
+uint8_t sfxCount = 0;
+uint8_t sfxIndex = 0;
+uint8_t sfxPriority = 0;
+unsigned long sfxNextAt = 0;
+
 void playTone(unsigned int freq, unsigned long duration);
+void playShoot();
+void playHit();
+void playKill();
+void playDamage();
+void playWin();
+void playDeath();
+void updateSfx();
+float castRay(float angle);
 void updateClockScreen();
-int nonGameJoystickStep();
 SimpleClock clock;
 uint8_t lastClockMinute = 255;
-bool gameResultPressPending = false;
 
-const uint16_t HAPPY_BIRTHDAY_N[] PROGMEM = {
-  392,250, 392,250, 440,500, 392,500, 523,500, 494,1000,
-  392,250, 392,250, 440,500, 392,500, 587,500, 523,1000, // 67 :)
-  392,250, 392,250, 784,500, 659,500, 523,500, 494,500, 440,1000,
-  698,250, 698,250, 659,500, 523,500, 587,500, 523,1000
-};
-const uint16_t XMAS_N[] PROGMEM = {
-  294,300, 392,300, 392,300, 440,300, 392,300, 370,300, 330,300,
-  330,300, 440,300, 440,300, 494,300, 440,300, 392,300, 370,300,
-  294,300, 294,300, 330,300, 440,300, 370,300, 392,600
-};
-const uint16_t ODE_N[] PROGMEM = {
-  330,300, 330,300, 349,300, 392,300, 392,300, 349,300, 330,300, 294,300,
-  262,300, 262,300, 294,300, 330,300, 330,300, 294,300, 294,600
-};
-const uint16_t TWINKLE_N[] PROGMEM = {
-  262,300, 262,300, 392,300, 392,300, 440,300, 440,300, 392,600,
-  349,300, 349,300, 330,300, 330,300, 294,300, 294,300, 262,600
-};
-const uint16_t JINGLE_N[] PROGMEM = {
-  330,300, 330,300, 330,600, 330,300, 330,300, 330,600,
-  330,300, 392,300, 262,300, 294,300, 330,1200
-};
-const uint16_t MARY_N[] PROGMEM = {
-  330,300, 294,300, 262,300, 294,300, 330,300, 330,300, 330,600,
-  294,300, 294,300, 294,600, 330,300, 392,300, 392,600,
-  330,300, 294,300, 262,300, 294,300, 330,300, 330,300, 330,300, 330,300,
-  294,300, 294,300, 330,300, 294,300, 262,900
-};
-const uint16_t ROW_N[] PROGMEM = {
-  262,300, 262,300, 262,600, 294,300, 330,600,
-  330,300, 294,300, 330,300, 349,300, 392,900,
-  523,300, 523,300, 523,450, 392,150, 392,300, 330,300, 330,300, 262,600,
-  392,300, 392,300, 392,450, 330,150, 330,300, 294,300, 294,300, 262,600
-};
-const uint16_t LONDON_N[] PROGMEM = {
-  392,300, 440,300, 392,300, 349,300, 330,300, 349,300, 392,600,
-  294,300, 330,300, 349,600, 330,300, 349,300, 392,600,
-  392,300, 440,300, 392,300, 349,300, 330,300, 349,300, 392,600,
-  294,300, 392,300, 330,300, 349,300, 392,300, 294,300, 262,600
-};
+// ---------------------------------------------------------------------------
+// Unified click model (used everywhere):
+//   A "click" is a press FOLLOWED BY a release within BUTTON_HOLD_TO_EXIT.
+//   A press alone never triggers an action; holding always exits to the
+//   parent menu and its release is swallowed (never counts as a click).
+// ---------------------------------------------------------------------------
+bool clickPending = false;
+bool clicked = false;
+
+// Bit-exact 1-byte-per-note song compression: high nibble = note index, low nibble = duration index
+const uint16_t NOTE_FREQS[] PROGMEM = { 262, 294, 330, 349, 370, 392, 440, 494, 523, 587, 659, 698, 784 };
+const uint16_t NOTE_DURS[] PROGMEM  = { 150, 250, 300, 450, 500, 600, 900, 1000, 1200 };
+
+const uint8_t HAPPY_BIRTHDAY_N[] PROGMEM = { 0x51, 0x51, 0x64, 0x54, 0x84, 0x77, 0x51, 0x51, 0x64, 0x54, 0x94, 0x87, 0x51, 0x51, 0xC4, 0xA4, 0x84, 0x74, 0x67, 0xB1, 0xB1, 0xA4, 0x84, 0x94, 0x87 };
+const uint8_t XMAS_N[] PROGMEM           = { 0x12, 0x52, 0x52, 0x62, 0x52, 0x42, 0x22, 0x22, 0x62, 0x62, 0x72, 0x62, 0x52, 0x42, 0x12, 0x12, 0x22, 0x62, 0x42, 0x55 };
+const uint8_t ODE_N[] PROGMEM            = { 0x22, 0x22, 0x32, 0x52, 0x52, 0x32, 0x22, 0x12, 0x02, 0x02, 0x12, 0x22, 0x22, 0x12, 0x15 };
+const uint8_t TWINKLE_N[] PROGMEM        = { 0x02, 0x02, 0x52, 0x52, 0x62, 0x62, 0x55, 0x32, 0x32, 0x22, 0x22, 0x12, 0x12, 0x05 };
+const uint8_t JINGLE_N[] PROGMEM         = { 0x22, 0x22, 0x25, 0x22, 0x22, 0x25, 0x22, 0x52, 0x02, 0x12, 0x28 };
+const uint8_t MARY_N[] PROGMEM           = { 0x22, 0x12, 0x02, 0x12, 0x22, 0x22, 0x25, 0x12, 0x12, 0x15, 0x22, 0x52, 0x55, 0x22, 0x12, 0x02, 0x12, 0x22, 0x22, 0x22, 0x22, 0x12, 0x12, 0x22, 0x12, 0x06 };
+const uint8_t ROW_N[] PROGMEM            = { 0x02, 0x02, 0x05, 0x12, 0x25, 0x22, 0x12, 0x22, 0x32, 0x56, 0x82, 0x82, 0x83, 0x50, 0x52, 0x22, 0x22, 0x05, 0x52, 0x52, 0x53, 0x20, 0x22, 0x12, 0x12, 0x05 };
+const uint8_t LONDON_N[] PROGMEM         = { 0x52, 0x62, 0x52, 0x32, 0x22, 0x32, 0x55, 0x12, 0x22, 0x35, 0x22, 0x32, 0x55, 0x52, 0x62, 0x52, 0x32, 0x22, 0x32, 0x55, 0x12, 0x52, 0x22, 0x32, 0x52, 0x12, 0x05 };
 
 struct Song {
-  const uint16_t* notes;
+  const uint8_t* notes;
   uint8_t count;
-  const char* name;
 };
 const Song SONGS[] = {
-  { HAPPY_BIRTHDAY_N, 25, "Happy Birthday" },
-  { XMAS_N, 20, "Merry Christmas" },
-  { ODE_N, 15, "Ode to Joy" },
-  { TWINKLE_N, 14, "Twinkle Twinkle" },
-  { JINGLE_N, 11, "Jingle Bells" },
-  { MARY_N, 26, "Mary Had a Lamb" },
-  { ROW_N, 26, "Row Your Boat" },
-  { LONDON_N, 27, "London Bridge" }
+  { HAPPY_BIRTHDAY_N, 25 },
+  { XMAS_N, 20 },
+  { ODE_N, 15 },
+  { TWINKLE_N, 14 },
+  { JINGLE_N, 11 },
+  { MARY_N, 26 },
+  { ROW_N, 26 },
+  { LONDON_N, 27 }
 };
 const uint8_t SONG_COUNT = 8;
-const char* const SONG_SHORT_NAMES[] = {
-  "HBday", "Xmas", "Ode", "Twinkle",
-  "Jingle", "Mary", "Row", "London"
+const char song_name_0[] PROGMEM = "HBday";
+const char song_name_1[] PROGMEM = "Xmas";
+const char song_name_2[] PROGMEM = "Ode";
+const char song_name_3[] PROGMEM = "Twinkle";
+const char song_name_4[] PROGMEM = "Jingle";
+const char song_name_5[] PROGMEM = "Mary";
+const char song_name_6[] PROGMEM = "Row";
+const char song_name_7[] PROGMEM = "London";
+const char* const SONG_SHORT_NAMES[] PROGMEM = {
+  song_name_0, song_name_1, song_name_2, song_name_3,
+  song_name_4, song_name_5, song_name_6, song_name_7
 };
 uint8_t songIndex = 0;
 bool songPlaying = false;
 bool soundNameVisible = true;
+bool soundsDirty = true;
 unsigned long soundLastBlink = 0;
 uint8_t songNote = 0;
 unsigned long noteEndAt = 0;
-int songJoyHeld = 0;
-unsigned long songNextMoveAt = 0;
 unsigned long rawChangedAt = 0;
 unsigned long buttonDownAt = 0;
 bool buttonReleasedEvent = false;
-bool buttonHoldTriggered = false;
-bool mainMenuPressPending = false;
-bool soundPressPending = false;
 
 const unsigned long BUTTON_HOLD_TO_EXIT = 1000;
 
@@ -147,38 +146,41 @@ const unsigned long BUTTON_HOLD_TO_EXIT = 1000;
 
 struct MenuState {
   bool nameVisible = true;
-  int8_t heldDirection = 0;
-  unsigned long nextMoveAt = 0;
   unsigned long lastBlink = 0;
 };
 
 uint8_t clockSelected = 0;
 bool inClockMenu = false;
 bool clockMenuNameVisible = true;
-int8_t clockMenuHeldDirection = 0;
-unsigned long clockMenuNextMoveAt = 0;
 unsigned long clockMenuLastBlink = 0;
 uint8_t clockMode = 0;
-bool clockMenuPressPending = false;
-bool clockToolPressPending = false;
-int8_t clockToolHeldDirection = 0;
-unsigned long clockToolNextMoveAt = 0;
 
 unsigned long timerSeconds = 60;
 unsigned long timerLastTick = 0;
 bool timerRunning = false;
 int8_t timerAdjustHeldDirection = 0;
+unsigned long lastTimerShownSeconds = 0xFFFFFFFFUL;
+int8_t lastTimerShownRunning = -1;
 
 unsigned long stopwatchStartedAt = 0;
 unsigned long stopwatchElapsedMillis = 0;
 bool stopwatchRunning = false;
+bool stopwatchDirty = true;
+unsigned long lastStopwatchDrawAt = 0;
 
 uint8_t alarmHour = 0;
 uint8_t alarmMinute = 0;
 bool alarmEnabled = false;
 bool alarmTriggered = false;
 bool alarmInitialized = false;
+bool alarmRinging = false;
+unsigned long alarmStartedAt = 0;
+unsigned long alarmBeepAt = 0;
 uint8_t clockToneIndex = 0;
+uint8_t lastAlarmShownHour = 255;
+uint8_t lastAlarmShownMinute = 255;
+int8_t lastAlarmShownEnabled = -1;
+uint8_t lastToneShownIndex = 255;
 
 struct DistanceState {
   uint16_t readings[5];
@@ -187,7 +189,6 @@ struct DistanceState {
 };
 
 // Game map can grow to 19 by 13.
-// Keeping the maximum product below 256 lets the pathfinding queue store each map cell in one byte.
 const int MAX_MAP_W = 19;
 const int MAX_MAP_H = 13;
 const int GAME_COLS = 12;
@@ -196,25 +197,28 @@ const float VIEW_DISTANCE = 8.0;
 const int MAX_ENEMIES = 8;
 
 const unsigned long FIRST_SPAWN_DELAY = 5000;
-const unsigned long ENEMY_UPDATE_DELAY = 220;
-const unsigned long DAMAGE_DELAY = 800;
-const unsigned long FIRE_DELAY = 200;
-const unsigned long FRAME_INTERVAL = 75;
+const unsigned long ENEMY_UPDATE_DELAY = 100;  // small, frequent steps
+const unsigned long DAMAGE_DELAY = 750;
+const unsigned long FIRE_DELAY = 190;
+const unsigned long FRAME_INTERVAL = 50; // ~20 FPS with DDA raycaster
 
 struct Enemy {
   float x;
   float y;
   int8_t health;
+  uint8_t flashFrames;
   bool active;
+  uint8_t goalX;  // tile the enemy is walking to
+  uint8_t goalY;
 };
 
 struct GameState {
-  // One bit per map cell instead of one byte + NUL terminator; saves 229 bytes of SRAM.
   uint8_t gameMap[(MAX_MAP_W * MAX_MAP_H + 7) / 8];
   uint8_t mapW = 11;
   uint8_t mapH = 9;
 
   uint8_t navigation[MAX_MAP_H][MAX_MAP_W];
+  uint8_t navigationQueue[MAX_MAP_W * MAX_MAP_H];
 
   float playerX = 1.5;
   float playerY = 1.5;
@@ -227,28 +231,34 @@ struct GameState {
   uint8_t killsThisRound = 0;
   int8_t gameHealth = 100;
   int8_t armor = 50;
+  uint8_t streak = 0;
 
   bool enemiesSpawned = false;
   bool roundWon = false;
   bool gameFinished = false;
   bool playerDead = false;
   bool endScreenVisible = false;
+  bool aimLocked = false;
   uint8_t lastWeaponState = 255;
-  uint8_t hudAlertType = 0; // 0=none, 1=hit, 2=kill, 3=damage
+  uint8_t hudAlertType = 0; // 0=none, 1=hit, 2=kill, 3=damage, 4=streak
 
   unsigned long roundStartAt = 0;
   unsigned long lastEnemyUpdate = 0;
   unsigned long lastDamageAt = 0;
   unsigned long lastFireAt = 0;
   unsigned long weaponRaisedUntil = 0;
-  unsigned long winMessageAt = 0;
   unsigned long lastFrameAt = 0;
   unsigned long hudAlertUntil = 0;
+  unsigned long streakUntil = 0;
 };
 
 MenuState* menu = nullptr;
 DistanceState* dist = nullptr;
 GameState* game = nullptr;
+
+// Only one of menu / distance / game is ever in use, so they share one block of
+// RAM. This drops new/delete's memory manager and frees program space.
+static uint8_t appMemory[sizeof(GameState)];
 
 const uint8_t SNAKE_MAX_CELLS = 32;
 uint8_t snakeBody[SNAKE_MAX_CELLS];
@@ -257,13 +267,35 @@ uint8_t snakeDirection = 0; // 0=right, 1=down, 2=left, 3=up
 uint8_t snakeFood = 0;
 bool snakeActive = false;
 bool snakeGameOver = false;
+bool snakeDirty = true;
 unsigned long snakeLastStep = 0;
 const unsigned long SNAKE_STEP_DELAY = 350;
 
+// -------------------- Persistent high scores (EEPROM) --------------------
+// Layout: [0]=magic 0x5A, [1..2]=reactionBest (uint16), [3..4]=jumpBest, [5]=snakeBestLength
+const uint8_t EEPROM_MAGIC = 0x5A;
+uint16_t reactionBest = 0;   // 0 = no score yet
+uint16_t jumpBest = 0;
+uint8_t snakeBestLength = 0;
+
+void saveHighScores() {
+  EEPROM.update(0, EEPROM_MAGIC);
+  EEPROM.put(1, reactionBest);
+  EEPROM.put(3, jumpBest);
+  EEPROM.put(5, snakeBestLength);
+}
+
+void loadHighScores() {
+  if (EEPROM.read(0) != EEPROM_MAGIC) return;
+  EEPROM.get(1, reactionBest);
+  EEPROM.get(3, jumpBest);
+  EEPROM.get(5, snakeBestLength);
+}
+
 void unloadAllApps() {
-  if (menu) { delete menu; menu = nullptr; }
-  if (dist) { delete dist; dist = nullptr; }
-  if (game) { delete game; game = nullptr; }
+  menu = nullptr;
+  dist = nullptr;
+  game = nullptr;
   snakeActive = false;
 }
 
@@ -286,12 +318,27 @@ void printLine_P(int row, const char* progmemStr) {
   printLine(row, buf);
 }
 
-void drawMenuName() {
+void padRow(int printed) {
+  while (printed++ < 16) lcd.print(' ');
+}
+
+void print2Digit(uint8_t v) {
+  lcd.print((char)('0' + (v / 10) % 10));
+  lcd.print((char)('0' + (v % 10)));
+}
+
+void print3Right(int v) {
+  if (v < 100) lcd.print(' ');
+  if (v < 10) lcd.print(' ');
+  lcd.print(v);
+}
+
+void drawMenuItem_P(const char* const* items, uint8_t index, bool visible) {
   lcd.setCursor(2, 0);
   int length = 0;
-  if (menu && menu->nameVisible) {
+  if (visible) {
     char buf[15];
-    const char* ptr = (const char*)pgm_read_ptr(&MENU_ITEMS[selected]);
+    const char* ptr = (const char*)pgm_read_ptr(&items[index]);
     strncpy_P(buf, ptr, 14);
     buf[14] = '\0';
     length = lcd.print(buf);
@@ -299,11 +346,18 @@ void drawMenuName() {
   while (length++ < 14) lcd.print(' ');
 }
 
+void drawMenuName() {
+  drawMenuItem_P(MENU_ITEMS, selected, menu && menu->nameVisible);
+}
+
 void showMenu() {
   noTone(BUZZER_PIN);
+  sfxCount = 0;
+  sfxIndex = 0;
+  sfxPriority = 0;
   if (!menu) {
     unloadAllApps();
-    menu = new MenuState();
+    menu = new (appMemory) MenuState();
     if (!menu) return;
   }
   inMenu = true;
@@ -316,11 +370,7 @@ void showMenu() {
   printLine_P(0, PSTR(">"));
   drawMenuName();
 
-  if (selected <= 4) {
-    printLine_P(1, PSTR("Push to open"));
-  } else {
-    printLine_P(1, PSTR("Coming soon"));
-  }
+  printLine_P(1, PSTR("Push to open"));
 }
 
 bool buttonPressed() {
@@ -342,20 +392,7 @@ bool buttonPressed() {
   return false;
 }
 
-// Non-game controls use both joystick axes:
-// up or right = +1, down or left = -1.
-int nonGameJoystickStep() {
-  int x = analogRead(JOY_X);
-  int y = analogRead(JOY_Y);
-
-  // This joystick's raw axis polarity is reversed from its physical labels.
-  if (y > 750 || x < 250) return 1;
-  if (y < 250 || x > 750) return -1;
-  return 0;
-}
-
-// Main Menu and Clock Menu use the opposite raw polarity from the other
-// clock tools on this joystick.
+// Main Menu, Clock Menu, Game Menu, Sounds, and Tone use this polarity.
 int menuClockJoystickStep() {
   int x = analogRead(JOY_X);
   int y = analogRead(JOY_Y);
@@ -366,7 +403,6 @@ int menuClockJoystickStep() {
 
   static int8_t lastRawDirection = 0;
   static int8_t stableDirection = 0;
-  static int8_t repeatingDirection = 0;
   static unsigned long rawChangedAt = 0;
   static unsigned long nextMoveAt = 0;
   unsigned long now = millis();
@@ -376,16 +412,12 @@ int menuClockJoystickStep() {
     rawChangedAt = now;
   }
 
-  // Ignore short analog glitches before accepting a direction change.
   if (now - rawChangedAt < 60) return 0;
 
   if (stableDirection != rawDirection) {
     stableDirection = rawDirection;
-    repeatingDirection = 0;
     if (stableDirection == 0) return 0;
 
-    // A tap moves exactly one option as soon as the direction is stable.
-    repeatingDirection = stableDirection;
     nextMoveAt = now + 400;
     return stableDirection;
   }
@@ -402,18 +434,15 @@ int menuClockJoystickStep() {
 
 // -------------------- Menu controls --------------------
 
-int menuJoystickStep() {
-  if (!menu) return 0;
-  return menuClockJoystickStep();
-}
-
 void updateMenu() {
   if (!menu) return;
-  int next = (int)selected + menuJoystickStep();
+  int next = (int)selected + menuClockJoystickStep();
 
   if (next >= 0 && next < MENU_COUNT && next != selected) {
     selected = (uint8_t)next;
-    showMenu();
+    menu->nameVisible = true;
+    menu->lastBlink = millis();
+    drawMenuName();
   }
 
   if (millis() - menu->lastBlink >= 500) {
@@ -424,16 +453,7 @@ void updateMenu() {
 }
 
 void drawClockMenuName() {
-  lcd.setCursor(2, 0);
-  int length = 0;
-  if (clockMenuNameVisible) {
-    char buf[15];
-    const char* ptr = (const char*)pgm_read_ptr(&CLOCK_MENU_ITEMS[clockSelected]);
-    strncpy_P(buf, ptr, 14);
-    buf[14] = '\0';
-    length = lcd.print(buf);
-  }
-  while (length++ < 14) lcd.print(' ');
+  drawMenuItem_P(CLOCK_MENU_ITEMS, clockSelected, clockMenuNameVisible);
 }
 
 void showClockMenu() {
@@ -441,8 +461,6 @@ void showClockMenu() {
   inClockMenu = true;
   clockMenuNameVisible = true;
   clockMenuLastBlink = millis();
-  clockMenuHeldDirection = 0;
-  clockMenuPressPending = false;
   buttonDownAt = 0;
 
   printLine_P(0, PSTR(">"));
@@ -450,18 +468,13 @@ void showClockMenu() {
   printLine_P(1, PSTR("Push to open"));
 }
 
-int clockMenuJoystickStep() {
-  return menuClockJoystickStep();
-}
-
 void updateClockMenu() {
-  int next = (int)clockSelected + clockMenuJoystickStep();
+  int next = (int)clockSelected + menuClockJoystickStep();
 
   if (next >= 0 && next < CLOCK_MENU_COUNT && next != clockSelected) {
     clockSelected = (uint8_t)next;
     clockMenuNameVisible = true;
     clockMenuLastBlink = millis();
-    clockMenuNextMoveAt = millis() + 400;
     printLine_P(0, PSTR(">"));
     drawClockMenuName();
     printLine_P(1, PSTR("Push to open"));
@@ -475,16 +488,7 @@ void updateClockMenu() {
 }
 
 void drawGameMenuName() {
-  lcd.setCursor(2, 0);
-  int length = 0;
-  if (gameMenuNameVisible) {
-    char buf[15];
-    const char* ptr = (const char*)pgm_read_ptr(&GAME_MENU_ITEMS[gameMenuSelected]);
-    strncpy_P(buf, ptr, 14);
-    buf[14] = '\0';
-    length = lcd.print(buf);
-  }
-  while (length++ < 14) lcd.print(' ');
+  drawMenuItem_P(GAME_MENU_ITEMS, gameMenuSelected, gameMenuNameVisible);
 }
 
 void showGameMenu() {
@@ -494,19 +498,14 @@ void showGameMenu() {
   gameMenuSelected = 0;
   gameMenuNameVisible = true;
   gameMenuLastBlink = millis();
-  gameMenuPressPending = false;
   buttonDownAt = 0;
   printLine_P(0, PSTR(">"));
   drawGameMenuName();
   printLine_P(1, PSTR("Push to open"));
 }
 
-int gameMenuJoystickStep() {
-  return menuClockJoystickStep();
-}
-
 void updateGameMenu() {
-  int next = (int)gameMenuSelected + gameMenuJoystickStep();
+  int next = (int)gameMenuSelected + menuClockJoystickStep();
   if (next >= 0 && next < GAME_MENU_COUNT && next != gameMenuSelected) {
     gameMenuSelected = (uint8_t)next;
     gameMenuNameVisible = true;
@@ -521,39 +520,16 @@ void updateGameMenu() {
   }
 }
 
-const uint16_t CLOCK_TONE_FREQUENCIES[] = {880, 1200, 1600};
+const uint16_t CLOCK_TONE_FREQUENCIES[] PROGMEM = {880, 1200, 1600};
 const uint8_t CLOCK_TONE_COUNT = 3;
 
 void playClockAlert() {
-  tone(BUZZER_PIN, CLOCK_TONE_FREQUENCIES[clockToneIndex], 900);
-}
-
-int clockToolJoystickStep() {
-  unsigned long now = millis();
-  int8_t direction = nonGameJoystickStep();
-
-  if (direction == 0) {
-    clockToolHeldDirection = 0;
-  } else if (direction != clockToolHeldDirection) {
-    clockToolHeldDirection = direction;
-    clockToolNextMoveAt = now + 400;
-    return direction;
-  } else if ((long)(now - clockToolNextMoveAt) >= 0) {
-    clockToolNextMoveAt = now + 250;
-    return direction;
-  }
-
-  return 0;
-}
-
-int clockHorizontalStep() {
-  return nonGameJoystickStep();
+  tone(BUZZER_PIN, pgm_read_word(&CLOCK_TONE_FREQUENCIES[clockToneIndex]), 900);
 }
 
 // Timer adjustment: physical up/right increases, physical down/left decreases.
 // Each movement changes exactly 10 seconds. The joystick must return to its
-// neutral position before another movement is accepted, so holding it cannot
-// repeatedly add time.
+// neutral position before another movement is accepted.
 int timerJoystickStep() {
   int x = analogRead(JOY_X);
   int y = analogRead(JOY_Y);
@@ -576,11 +552,19 @@ int timerJoystickStep() {
 }
 
 void drawTimerScreen() {
-  char line[17];
-  unsigned long minutes = timerSeconds / 60;
-  unsigned long seconds = timerSeconds % 60;
-  snprintf(line, sizeof(line), "TIMER %02lu:%02lu", minutes, seconds);
-  printLine(0, line);
+  if (timerSeconds == lastTimerShownSeconds &&
+      (int8_t)timerRunning == lastTimerShownRunning) {
+    return;
+  }
+  lastTimerShownSeconds = timerSeconds;
+  lastTimerShownRunning = (int8_t)timerRunning;
+
+  lcd.setCursor(0, 0);
+  int n = lcd.print(F("TIMER "));
+  print2Digit((uint8_t)(timerSeconds / 60));
+  lcd.print(':');
+  print2Digit((uint8_t)(timerSeconds % 60));
+  padRow(n + 5);
   printLine_P(1, timerRunning ? PSTR("Running") : PSTR("Click:Start"));
 }
 
@@ -633,23 +617,37 @@ void drawStopwatchScreen() {
   line[9] = '\0';
   printLine(0, line);
   printLine_P(1, stopwatchRunning ? PSTR("Running") : PSTR("Click:Start"));
+  stopwatchDirty = false;
+  lastStopwatchDrawAt = millis();
 }
 
 void updateStopwatch() {
-  clockToolJoystickStep();
-  drawStopwatchScreen();
+  if (stopwatchDirty || (stopwatchRunning && millis() - lastStopwatchDrawAt >= 50)) {
+    drawStopwatchScreen();
+  }
 }
 
 void drawAlarmScreen() {
-  char line[17];
-  snprintf(line, sizeof(line), "ALARM %02u:%02u",
-           (unsigned)alarmHour, (unsigned)alarmMinute);
-  printLine(0, line);
+  if (alarmHour == lastAlarmShownHour &&
+      alarmMinute == lastAlarmShownMinute &&
+      (int8_t)alarmEnabled == lastAlarmShownEnabled) {
+    return;
+  }
+  lastAlarmShownHour = alarmHour;
+  lastAlarmShownMinute = alarmMinute;
+  lastAlarmShownEnabled = (int8_t)alarmEnabled;
+
+  lcd.setCursor(0, 0);
+  int n = lcd.print(F("ALARM "));
+  print2Digit(alarmHour);
+  lcd.print(':');
+  print2Digit(alarmMinute);
+  padRow(n + 5);
   printLine_P(1, alarmEnabled ? PSTR("ON") : PSTR("OFF"));
 }
 
 void updateAlarm() {
-  int step = clockHorizontalStep();
+  int step = timerJoystickStep();  // same feel as Timer: one push = one step
   if (step != 0) {
     int total = (int)alarmHour * 60 + alarmMinute + step;
     total %= 1440;
@@ -659,19 +657,51 @@ void updateAlarm() {
     alarmTriggered = false;
   }
 
-  SimpleClock::Time current = clock.now();
-  if (alarmEnabled && !alarmTriggered &&
-      current.hour == alarmHour && current.minute == alarmMinute) {
-    alarmTriggered = true;
-    alarmEnabled = false;
-    playClockAlert();
-  }
-
   drawAlarmScreen();
 }
 
+// Runs on every screen, so the alarm rings even if you left the Alarm page.
+// Returns true while a click is being used to stop the alarm.
+bool handleAlarm() {
+  unsigned long now = millis();
+
+  if (alarmEnabled && !alarmTriggered) {
+    SimpleClock::Time current = clock.now();
+    if (current.hour == alarmHour && current.minute == alarmMinute) {
+      alarmTriggered = true;
+      alarmEnabled = false;
+      lastAlarmShownEnabled = -1;
+      alarmRinging = true;
+      alarmStartedAt = now;
+      alarmBeepAt = now - 1500;
+    }
+  }
+
+  if (!alarmRinging) return false;
+
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    alarmRinging = false;
+    noTone(BUZZER_PIN);
+    while (digitalRead(BUTTON_PIN) == LOW) delay(10);  // wait for release
+    delay(30);
+    lastRawButton = HIGH;
+    buttonState = HIGH;
+    buttonDownAt = 0;
+    clickPending = false;  // the alarm consumed this press/release
+    return true;
+  }
+
+  if (now - alarmStartedAt >= 30000UL) {
+    alarmRinging = false;
+  } else if (now - alarmBeepAt >= 1500) {
+    alarmBeepAt = now;
+    playClockAlert();
+  }
+  return false;
+}
+
 void updateToneScreen() {
-  int step = clockToolJoystickStep();
+  int step = menuClockJoystickStep();
   if (step != 0) {
     int next = (int)clockToneIndex + step;
     if (next < 0) next = 0;
@@ -679,9 +709,13 @@ void updateToneScreen() {
     clockToneIndex = (uint8_t)next;
   }
 
-  char line[17];
-  snprintf(line, sizeof(line), "TONE %u", (unsigned)(clockToneIndex + 1));
-  printLine(0, line);
+  if (clockToneIndex == lastToneShownIndex) return;
+  lastToneShownIndex = clockToneIndex;
+
+  lcd.setCursor(0, 0);
+  int n = lcd.print(F("TONE "));
+  n += lcd.print((unsigned)(clockToneIndex + 1));
+  padRow(n);
   printLine_P(1, PSTR("Click:Test"));
 }
 
@@ -702,6 +736,7 @@ void handleClockToolClick() {
       stopwatchStartedAt = millis();
       stopwatchRunning = true;
     }
+    stopwatchDirty = true;
   } else if (clockMode == 3) {
     alarmEnabled = !alarmEnabled;
     alarmTriggered = false;
@@ -710,13 +745,9 @@ void handleClockToolClick() {
   }
 }
 
-void updateClockTool(bool pressed) {
-  if (pressed) {
-    clockToolPressPending = true;
-  } else if (buttonReleasedEvent && clockToolPressPending && !buttonHoldTriggered) {
-    clockToolPressPending = false;
-    handleClockToolClick();
-  }
+// Actions fire only on a full click (press + release); a bare press does nothing.
+void updateClockTool(bool clicked) {
+  if (clicked) handleClockToolClick();
 
   if (clockMode == 0) {
     updateClockScreen();
@@ -734,8 +765,6 @@ void updateClockTool(bool pressed) {
 void openClockItem() {
   inClockMenu = false;
   clockMode = clockSelected;
-  clockToolPressPending = false;
-  clockToolHeldDirection = 0;
 
   if (clockSelected == 0) {
     lastClockMinute = 255;
@@ -743,10 +772,13 @@ void openClockItem() {
   } else if (clockSelected == 1) {
     timerSeconds = 60;
     timerRunning = false;
+    lastTimerShownSeconds = 0xFFFFFFFFUL;
+    lastTimerShownRunning = -1;
     drawTimerScreen();
   } else if (clockSelected == 2) {
     stopwatchElapsedMillis = 0;
     stopwatchRunning = false;
+    stopwatchDirty = true;
     drawStopwatchScreen();
   } else if (clockSelected == 3) {
     if (!alarmInitialized) {
@@ -759,8 +791,12 @@ void openClockItem() {
       alarmTriggered = false;
       alarmInitialized = true;
     }
+    lastAlarmShownHour = 255;
+    lastAlarmShownMinute = 255;
+    lastAlarmShownEnabled = -1;
     drawAlarmScreen();
   } else {
+    lastToneShownIndex = 255;
     updateToneScreen();
   }
 }
@@ -797,13 +833,13 @@ void updateDistance() {
   dist->sampleCount++;
 
   if (dist->sampleCount >= 5) {
-    char text[17];
-
     if (dist->readings[2] == 0) {
       printLine_P(1, PSTR("No echo"));
-  } else {
-      snprintf_P(text, sizeof(text), PSTR("%u cm"), dist->readings[2] / 58);
-      printLine(1, text);
+    } else {
+      lcd.setCursor(0, 1);
+      int n = lcd.print(dist->readings[2] / 58);
+      n += lcd.print(F(" cm"));
+      padRow(n);
     }
 
     dist->sampleCount = 0;
@@ -827,7 +863,6 @@ void setWall(int x, int y, bool wall) {
 }
 
 void buildMap(int roundNumber) {
-  // Map grows from 10x9 to 19x13 across the ten rounds.
   game->mapW = 9 + roundNumber;
   game->mapH = 8 + (roundNumber + 1) / 2;
 
@@ -844,18 +879,15 @@ void buildMap(int roundNumber) {
     }
   }
 
-  // 4 distinct DOOM-inspired map layouts cycling across rounds.
   int layout = (roundNumber - 1) % 4;
 
   if (layout == 0) {
-    // Pillars: open room with spaced cover pillars for strafing.
     for (int y = 2; y < game->mapH - 2; y += 2) {
       for (int x = 3; x < game->mapW - 2; x += 3) {
         setWall(x, y, true);
       }
     }
   } else if (layout == 1) {
-    // Bunker: central room with 4 doorways.
     int midX = game->mapW / 2;
     int midY = game->mapH / 2;
     for (int x = midX - 2; x <= midX + 2; x++) {
@@ -871,7 +903,6 @@ void buildMap(int roundNumber) {
       }
     }
   } else if (layout == 2) {
-    // Corridors: alternating vertical walls with flanking gaps.
     for (int x = 4; x < game->mapW - 2; x += 3) {
       for (int y = 2; y < game->mapH - 1; y++) {
         if ((x + y + roundNumber) % 4 != 0) {
@@ -880,7 +911,6 @@ void buildMap(int roundNumber) {
       }
     }
   } else {
-    // Arena: wide open center with corner cover walls.
     if (game->mapW > 8 && game->mapH > 6) {
       setWall(3, 3, true);
       setWall(4, 3, true);
@@ -893,7 +923,6 @@ void buildMap(int roundNumber) {
     }
   }
 
-  // Keep the player's starting area open.
   for (int y = 1; y <= 2 && y < game->mapH - 1; y++) {
     for (int x = 1; x <= 3 && x < game->mapW - 1; x++) {
       setWall(x, y, false);
@@ -901,100 +930,76 @@ void buildMap(int roundNumber) {
   }
 }
 
+// True if the player could see this spot appear: too close, or in front.
 bool spawnSpotVisible(float x, float y) {
   float dx = x - game->playerX;
   float dy = y - game->playerY;
   float distance = sqrt(dx * dx + dy * dy);
-  if (distance < 2.5) return true; // Too close to player.
+  if (distance < 3.0) return true;
 
   float angle = atan2(dy, dx) * 180.0 / PI;
   float relative = angle - game->playerDirection;
   while (relative > 180) relative -= 360;
   while (relative < -180) relative += 360;
 
-  if (fabs(relative) < FOV * 0.5 + 10.0) {
-    float wallDist = castRay(degreesToRadians(angle));
-    if (distance < wallDist + 0.45) {
-      return true; // Directly in player's view.
+  if (fabs(relative) > FOV * 0.5 + 20.0) return false;  // beside or behind
+  return castRay(degreesToRadians(angle)) > distance - 0.3;  // no wall between
+}
+
+// True if another enemy is standing on, or walking to, this tile.
+bool tileTaken(int self, int x, int y) {
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    Enemy& e = game->enemies[i];
+    if (i == self || !e.active) continue;
+    if ((e.goalX == x && e.goalY == y) || ((int)e.x == x && (int)e.y == y)) {
+      return true;
     }
   }
   return false;
 }
 
+// Put enemy `index` on a random hidden tile that has a path to the player.
+// If there is none right now, it stays waiting and is tried again later.
+void spawnOne(int index) {
+  int found = 0;
+  int bestX = 0;
+  int bestY = 0;
+  for (int y = 1; y < game->mapH - 1; y++) {
+    for (int x = 1; x < game->mapW - 1; x++) {
+      if (isWall(x, y) || game->navigation[y][x] == 255) continue;
+      if (tileTaken(index, x, y) || spawnSpotVisible(x + 0.5, y + 0.5)) continue;
+      found++;
+      if (random(found) == 0) {
+        bestX = x;
+        bestY = y;
+      }
+    }
+  }
+  if (found == 0) return;
+
+  Enemy& e = game->enemies[index];
+  e.goalX = bestX;
+  e.goalY = bestY;
+  e.x = bestX + 0.5;
+  e.y = bestY + 0.5;
+  e.active = true;
+}
+
+// Sets up this round's enemies. They appear on the next enemy update.
+// health > 0 and not active = still waiting to appear.
 void spawnEnemies() {
-  // Default positions across the map, away from the player's starting view.
-  const int candidateX[MAX_ENEMIES] = {
-    game->mapW - 2, game->mapW - 2, game->mapW - 4, game->mapW / 2,
-    game->mapW / 2 + 2, game->mapW - 2, game->mapW / 2, game->mapW - 4
-  };
-
-  const int candidateY[MAX_ENEMIES] = {
-    game->mapH - 2, game->mapH - 3, game->mapH - 2, game->mapH - 2,
-    game->mapH - 3, game->mapH / 2 + 1, game->mapH / 2 + 1, game->mapH / 2 + 1
-  };
-
   game->enemyCount = 2 + game->currentRound / 2;
   if (game->enemyCount > MAX_ENEMIES) game->enemyCount = MAX_ENEMIES;
 
-  // Enemies take 2 to 5 bullets to kill across rounds 1-10.
   int enemyHealth = 2 + (game->currentRound - 1) / 3;
   if (enemyHealth > 5) enemyHealth = 5;
 
   for (int i = 0; i < MAX_ENEMIES; i++) {
-    game->enemies[i].active = false;
-    game->enemies[i].health = enemyHealth;
-  }
-
-  for (int i = 0; i < game->enemyCount; i++) {
-    int x = candidateX[i];
-    int y = candidateY[i];
-
-    if (x < 2) x = 2;
-    if (x >= game->mapW - 1) x = game->mapW - 2;
-    if (y < 2) y = 2;
-    if (y >= game->mapH - 1) y = game->mapH - 2;
-
-    // Never pop an enemy in front of the player's camera.
-    if (spawnSpotVisible(x + 0.5, y + 0.5) || isWall(x, y)) {
-      int bestX = x, bestY = y;
-      float bestDist = -1;
-      for (int cy = game->mapH - 2; cy >= 1; cy--) {
-        for (int cx = game->mapW - 2; cx >= 1; cx--) {
-          if (isWall(cx, cy)) continue;
-          float sx = cx + 0.5;
-          float sy = cy + 0.5;
-          if (spawnSpotVisible(sx, sy)) continue;
-          // Avoid spawning directly on top of another enemy.
-          bool taken = false;
-          for (int k = 0; k < i; k++) {
-            float ex = game->enemies[k].x - sx;
-            float ey = game->enemies[k].y - sy;
-            if (ex * ex + ey * ey < 0.8 * 0.8) { taken = true; break; }
-          }
-          if (taken) continue;
-          float d = (sx - game->playerX) * (sx - game->playerX) +
-                    (sy - game->playerY) * (sy - game->playerY);
-          if (d > bestDist) {
-            bestDist = d;
-            bestX = cx;
-            bestY = cy;
-          }
-        }
-      }
-      x = bestX;
-      y = bestY;
-    }
-
-    // Ensure the spawn cell is open.
-    setWall(x, y, false);
-
-    game->enemies[i].x = x + 0.5;
-    game->enemies[i].y = y + 0.5;
-    // Heavy enemy on every 5th round (+1 HP, capped at 5).
-    int hp = enemyHealth;
-    if (i == 0 && (game->currentRound % 5 == 0) && hp < 5) hp++;
-    game->enemies[i].health = hp;
-    game->enemies[i].active = true;
+    Enemy& e = game->enemies[i];
+    e.active = false;
+    e.flashFrames = 0;
+    e.health = (i < game->enemyCount) ? enemyHealth : 0;
+    if (i == 0 && (game->currentRound % 5 == 0) && enemyHealth < 5) e.health++;
   }
 
   game->enemiesSpawned = true;
@@ -1007,8 +1012,10 @@ void beginRound(int roundNumber, bool delayFirstSpawn) {
   game->gameFinished = false;
   game->playerDead = false;
   game->endScreenVisible = false;
+  game->aimLocked = false;
 
   buildMap(game->currentRound);
+  randomSeed(micros());
 
   game->playerX = 1.5;
   game->playerY = 1.5;
@@ -1034,9 +1041,10 @@ void beginRound(int roundNumber, bool delayFirstSpawn) {
 }
 
 void startGame() {
-  gameResultPressPending = false;
   game->gameHealth = 100;
   game->armor = 50;
+  game->streak = 0;
+  game->streakUntil = 0;
   game->hudAlertType = 0;
   game->hudAlertUntil = 0;
   beginRound(1, true);
@@ -1044,22 +1052,60 @@ void startGame() {
 
 // -------------------- Player and enemy movement --------------------
 
+// Exact DDA (Digital Differential Analyzer) grid raycaster.
+// Steps cleanly from tile edge to tile edge: much faster and sharper than fixed 0.1 stepping.
 float castRay(float angle) {
-  float rayX = game->playerX;
-  float rayY = game->playerY;
-  float rayDX = cos(angle);
-  float rayDY = sin(angle);
+  float dirX = cos(angle);
+  float dirY = sin(angle);
 
-  for (float distance = 0; distance < VIEW_DISTANCE; distance += 0.1) {
-    rayX += rayDX * 0.1;
-    rayY += rayDY * 0.1;
+  int mapX = (int)game->playerX;
+  int mapY = (int)game->playerY;
 
-    if (rayX < 0 || rayX >= game->mapW || rayY < 0 || rayY >= game->mapH) {
+  float deltaDistX = (fabs(dirX) < 1e-6f) ? 1e6f : fabs(1.0f / dirX);
+  float deltaDistY = (fabs(dirY) < 1e-6f) ? 1e6f : fabs(1.0f / dirY);
+
+  int stepX, stepY;
+  float sideDistX, sideDistY;
+
+  if (dirX < 0) {
+    stepX = -1;
+    sideDistX = (game->playerX - mapX) * deltaDistX;
+  } else {
+    stepX = 1;
+    sideDistX = (mapX + 1.0f - game->playerX) * deltaDistX;
+  }
+
+  if (dirY < 0) {
+    stepY = -1;
+    sideDistY = (game->playerY - mapY) * deltaDistY;
+  } else {
+    stepY = 1;
+    sideDistY = (mapY + 1.0f - game->playerY) * deltaDistY;
+  }
+
+  bool hitSide = false;
+  for (uint8_t step = 0; step < 32; step++) {
+    if (sideDistX < sideDistY) {
+      sideDistX += deltaDistX;
+      mapX += stepX;
+      hitSide = false;
+    } else {
+      sideDistY += deltaDistY;
+      mapY += stepY;
+      hitSide = true;
+    }
+
+    if (mapX < 0 || mapX >= game->mapW || mapY < 0 || mapY >= game->mapH) {
       return VIEW_DISTANCE;
     }
 
-    if (isWall((int)rayX, (int)rayY)) {
-      return distance;
+    float dist = hitSide ? (sideDistY - deltaDistY) : (sideDistX - deltaDistX);
+    if (dist >= VIEW_DISTANCE) {
+      return VIEW_DISTANCE;
+    }
+
+    if (isWall(mapX, mapY)) {
+      return dist;
     }
   }
 
@@ -1078,39 +1124,60 @@ bool canStandAt(float x, float y) {
          !isWall((int)(x + pad), (int)(y + pad));
 }
 
+// Enemies are solid: block steps that would push into one.
+bool enemyBlocks(float x, float y) {
+  for (int i = 0; i < MAX_ENEMIES; i++) {
+    Enemy& e = game->enemies[i];
+    if (!e.active) continue;
+    float nx = x - e.x;
+    float ny = y - e.y;
+    float ox = game->playerX - e.x;
+    float oy = game->playerY - e.y;
+    float next = nx * nx + ny * ny;
+    if (next < 0.6 * 0.6 && next < ox * ox + oy * oy) return true;
+  }
+  return false;
+}
+
 void movePlayer() {
-  int x = analogRead(JOY_X);
-  int y = analogRead(JOY_Y);
+  int rawX = analogRead(JOY_X) - 512;
+  int rawY = analogRead(JOY_Y) - 512;
+  const int DEADZONE = 120;
 
-  // Joystick Y turns.
-  if (y < 350) game->playerDirection += 2.5;
-  if (y > 650) game->playerDirection -= 2.5;
+  // Proportional analog turning: gentle tilt for fine aiming, full tilt to spin fast
+  if (abs(rawY) > DEADZONE) {
+    float norm = (float)(abs(rawY) - DEADZONE) / (512.0f - DEADZONE);
+    if (norm > 1.0f) norm = 1.0f;
+    float turn = 0.8f + norm * 3.7f;
+    game->playerDirection += (rawY < 0) ? turn : -turn;
+  }
 
-  if (game->playerDirection >= 360) game->playerDirection -= 360;
-  if (game->playerDirection < 0) game->playerDirection += 360;
+  if (game->playerDirection >= 360.0f) game->playerDirection -= 360.0f;
+  if (game->playerDirection < 0.0f) game->playerDirection += 360.0f;
 
-  // Joystick X walks forward and backward.
-  float amount = 0;
-  if (x < 350) amount = 0.10;
-  if (x > 650) amount = -0.10;
+  // Proportional analog movement (same polarity: rawX < 0 moves forward)
+  float amount = 0.0f;
+  if (abs(rawX) > DEADZONE) {
+    float norm = (float)(abs(rawX) - DEADZONE) / (512.0f - DEADZONE);
+    if (norm > 1.0f) norm = 1.0f;
+    float mag = 0.035f + norm * 0.085f;
+    amount = (rawX < 0) ? mag : -mag;
+  }
 
-  if (amount != 0) {
+  if (amount != 0.0f) {
     float rad = degreesToRadians(game->playerDirection);
     float nextX = game->playerX + amount * cos(rad);
     float nextY = game->playerY + amount * sin(rad);
 
-    // Check X and Y separately so the player slides smoothly along walls.
-    if (canStandAt(nextX, game->playerY)) {
+    if (canStandAt(nextX, game->playerY) && !enemyBlocks(nextX, game->playerY)) {
       game->playerX = nextX;
     }
-    if (canStandAt(game->playerX, nextY)) {
+    if (canStandAt(game->playerX, nextY) && !enemyBlocks(game->playerX, nextY)) {
       game->playerY = nextY;
     }
   }
 }
 
-// Build a distance field from the player's tile.
-// Every open tile learns its shortest route to the player.
 void buildNavigationMap() {
   int head = 0;
   int tail = 0;
@@ -1129,9 +1196,7 @@ void buildNavigationMap() {
     return;
   }
 
-  // Allocate the BFS queue only for the duration of pathfinding.
-  uint8_t* navigationQueue = (uint8_t*)malloc((size_t)game->mapW * (size_t)game->mapH);
-  if (!navigationQueue) return;
+  uint8_t* navigationQueue = game->navigationQueue;
 
   game->navigation[playerTileY][playerTileX] = 0;
   navigationQueue[tail] = (uint8_t)(playerTileY * game->mapW + playerTileX);
@@ -1164,92 +1229,46 @@ void buildNavigationMap() {
       tail++;
     }
   }
-
-  free(navigationQueue);
 }
 
-bool hitsOtherEnemy(int enemyIndex, float x, float y, float minSep) {
-  float minSepSq = minSep * minSep;
-  for (int i = 0; i < MAX_ENEMIES; i++) {
-    if (i == enemyIndex || !game->enemies[i].active) continue;
-    float dx = x - game->enemies[i].x;
-    float dy = y - game->enemies[i].y;
-    if (dx * dx + dy * dy < minSepSq) {
-      return true;
-    }
-  }
-  return false;
+// Move `value` toward `target` by at most `step`.
+float approach(float value, float target, float step) {
+  if (fabs(target - value) <= step) return target;
+  return value + (target > value ? step : -step);
 }
 
-void moveEnemyTowardPlayer(Enemy& enemy, int enemyIndex) {
-  int tileX = (int)enemy.x;
-  int tileY = (int)enemy.y;
+// Enemies walk from tile center to tile center, following the shortest path
+// to the player. They only go up, down, left or right, so they cannot cut
+// through corners, and no two ever claim the same tile.
+void walkEnemy(int index, float speed) {
+  Enemy& e = game->enemies[index];
+  float targetX = e.goalX + 0.5f;
+  float targetY = e.goalY + 0.5f;
 
-  if (tileX < 1 || tileX >= game->mapW - 1 ||
-      tileY < 1 || tileY >= game->mapH - 1) {
-    return;
-  }
-
-  int bestX = tileX;
-  int bestY = tileY;
-  int bestDistance = game->navigation[tileY][tileX];
-
-  const int8_t stepX[4] = {1, -1, 0, 0};
-  const int8_t stepY[4] = {0, 0, 1, -1};
-
-  // Pick the neighboring open tile with the shortest route to the player.
-  for (int direction = 0; direction < 4; direction++) {
-    int nx = tileX + stepX[direction];
-    int ny = tileY + stepY[direction];
-
-    if (nx < 1 || nx >= game->mapW - 1 ||
-        ny < 1 || ny >= game->mapH - 1) {
-      continue;
+  if (e.x == targetX && e.y == targetY) {  // arrived: pick the next tile
+    int best = game->navigation[e.goalY][e.goalX];
+    int nextX = e.goalX;
+    int nextY = e.goalY;
+    const int8_t stepX[4] = {1, -1, 0, 0};
+    const int8_t stepY[4] = {0, 0, 1, -1};
+    for (int d = 0; d < 4; d++) {
+      int x = e.goalX + stepX[d];
+      int y = e.goalY + stepY[d];
+      // Walls have navigation 255, so they are never chosen.
+      if (game->navigation[y][x] < best && !tileTaken(index, x, y)) {
+        best = game->navigation[y][x];
+        nextX = x;
+        nextY = y;
+      }
     }
-
-    if (isWall(nx, ny) || game->navigation[ny][nx] == 255) {
-      continue;
-    }
-
-    if (bestDistance == 255 || game->navigation[ny][nx] < bestDistance) {
-      bestDistance = game->navigation[ny][nx];
-      bestX = nx;
-      bestY = ny;
-    }
+    e.goalX = nextX;
+    e.goalY = nextY;
+    targetX = nextX + 0.5f;
+    targetY = nextY + 0.5f;
   }
 
-  if (bestX == tileX && bestY == tileY) return;
-
-  float targetX = bestX + 0.5;
-  float targetY = bestY + 0.5;
-  float dx = targetX - enemy.x;
-  float dy = targetY - enemy.y;
-  float distance = sqrt(dx * dx + dy * dy);
-
-  if (distance < 0.01) return;
-
-  // Balanced chase speed across rounds.
-  float speed = 0.065 + game->currentRound * 0.005;
-  if (speed > 0.11) speed = 0.11;
-
-  float moveX = (dx / distance) * speed;
-  float moveY = (dy / distance) * speed;
-
-  const float MIN_ENEMY_SEP = 0.65;
-
-  float nextX = enemy.x + moveX;
-  if (nextX > 0 && nextX < game->mapW &&
-      !isWall((int)nextX, (int)enemy.y) &&
-      !hitsOtherEnemy(enemyIndex, nextX, enemy.y, MIN_ENEMY_SEP)) {
-    enemy.x = nextX;
-  }
-
-  float nextY = enemy.y + moveY;
-  if (nextY > 0 && nextY < game->mapH &&
-      !isWall((int)enemy.x, (int)nextY) &&
-      !hitsOtherEnemy(enemyIndex, enemy.x, nextY, MIN_ENEMY_SEP)) {
-    enemy.y = nextY;
-  }
+  e.x = approach(e.x, targetX, speed);
+  e.y = approach(e.y, targetY, speed);
 }
 
 bool enemyCanReachPlayer(float enemyAngle, float enemyDistance) {
@@ -1271,65 +1290,36 @@ void updateEnemies() {
 
   buildNavigationMap();
 
+  float speed = 0.03f + game->currentRound * 0.003f;
+  if (speed > 0.06f) speed = 0.06f;
+
   bool enemyCloseEnoughToAttack = false;
 
   for (int i = 0; i < MAX_ENEMIES; i++) {
-    if (!game->enemies[i].active) continue;
+    Enemy& e = game->enemies[i];
+    if (!e.active) {
+      if (e.health > 0) spawnOne(i);
+      continue;
+    }
 
-    float dx = game->enemies[i].x - game->playerX;
-    float dy = game->enemies[i].y - game->playerY;
-    float distance = sqrt(dx * dx + dy * dy);
-    float angle = atan2(dy, dx) * 180.0 / PI;
+    float dx = e.x - game->playerX;
+    float dy = e.y - game->playerY;
+    int tilesAway = abs((int)e.x - (int)game->playerX) +
+                    abs((int)e.y - (int)game->playerY);
 
-    // Enemies attack when close and in line of sight (not behind a wall).
-    if (distance < 1.1 && enemyCanReachPlayer(angle, distance)) {
+    // In reach and no wall corner between: stand and attack. Otherwise walk.
+    if (dx * dx + dy * dy < 1.1f * 1.1f && tilesAway <= 1) {
       enemyCloseEnoughToAttack = true;
     } else {
-      moveEnemyTowardPlayer(game->enemies[i], i);
+      walkEnemy(i, speed);
     }
   }
 
-  // Gently push apart any enemies that overlap (e.g. if squeezed in a corridor).
-  const float MIN_ENEMY_SEP = 0.65;
-  for (int i = 0; i < MAX_ENEMIES; i++) {
-    if (!game->enemies[i].active) continue;
-    for (int j = i + 1; j < MAX_ENEMIES; j++) {
-      if (!game->enemies[j].active) continue;
-      float dx = game->enemies[j].x - game->enemies[i].x;
-      float dy = game->enemies[j].y - game->enemies[i].y;
-      float d = sqrt(dx * dx + dy * dy);
-      if (d < MIN_ENEMY_SEP) {
-        float push = (MIN_ENEMY_SEP - d) * 0.5;
-        float nx = (d > 0.001) ? (dx / d) : 1.0;
-        float ny = (d > 0.001) ? (dy / d) : 0.0;
-
-        float ax = game->enemies[i].x - nx * push;
-        float ay = game->enemies[i].y - ny * push;
-        if (ax > 0 && ax < game->mapW && !isWall((int)ax, (int)game->enemies[i].y)) {
-          game->enemies[i].x = ax;
-        }
-        if (ay > 0 && ay < game->mapH && !isWall((int)game->enemies[i].x, (int)ay)) {
-          game->enemies[i].y = ay;
-        }
-
-        float bx = game->enemies[j].x + nx * push;
-        float by = game->enemies[j].y + ny * push;
-        if (bx > 0 && bx < game->mapW && !isWall((int)bx, (int)game->enemies[j].y)) {
-          game->enemies[j].x = bx;
-        }
-        if (by > 0 && by < game->mapH && !isWall((int)game->enemies[j].x, (int)by)) {
-          game->enemies[j].y = by;
-        }
-      }
-    }
-  }
-
-  // Enemy attack: DOOM-style armor absorbs 50% of incoming damage.
   if (enemyCloseEnoughToAttack &&
       millis() - game->lastDamageAt >= DAMAGE_DELAY) {
     game->lastDamageAt = millis();
 
-    int damage = 6 + game->currentRound;
+    int damage = 14 + game->currentRound;
     if (game->armor > 0) {
       int absorbed = damage / 2;
       if (absorbed > game->armor) absorbed = game->armor;
@@ -1337,13 +1327,15 @@ void updateEnemies() {
       damage -= absorbed;
     }
     game->gameHealth -= damage;
-    game->hudAlertType = 3; // damage
+    game->hudAlertType = 3;
     game->hudAlertUntil = millis() + 450;
-    playDamage();
 
     if (game->gameHealth <= 0) {
       game->gameHealth = 0;
       game->playerDead = true;
+      playDeath();
+    } else {
+      playDamage();
     }
   }
 }
@@ -1381,30 +1373,42 @@ void fireWeapon() {
   }
 
   if (target >= 0) {
-    game->enemies[target].health--;
+    Enemy& e = game->enemies[target];
+    e.health--;
+    e.flashFrames = 3; // brief visual hit flash in the 3D view
 
-    if (game->enemies[target].health <= 0) {
-      game->enemies[target].active = false;
+    if (e.health <= 0) {
+      e.active = false;
       game->killsThisRound++;
-      playKill();
-      // DOOM-style health & armor drop on kill (capped at 100).
+      unsigned long now = millis();
+      if ((long)(game->streakUntil - now) > 0) game->streak++;
+      else game->streak = 1;
+      game->streakUntil = now + 3500UL;
+
       game->gameHealth += 10;
       if (game->gameHealth > 100) game->gameHealth = 100;
-      game->armor += 10;
+      game->armor += (game->streak >= 2) ? 15 : 10;
       if (game->armor > 100) game->armor = 100;
-      game->hudAlertType = 2; // kill + pickup
-      game->hudAlertUntil = millis() + 650;
+
+      if (game->streak >= 2) {
+        game->hudAlertType = 4; // streak bonus alert
+        game->hudAlertUntil = now + 750;
+      } else {
+        game->hudAlertType = 2;
+        game->hudAlertUntil = now + 650;
+      }
 
       if (game->killsThisRound >= game->enemyCount) {
         game->roundWon = true;
         playWin();
-        game->winMessageAt = millis();
         if (game->currentRound >= 10) {
           game->gameFinished = true;
         }
+      } else {
+        playKill();
       }
     } else {
-      game->hudAlertType = 1; // hit marker
+      game->hudAlertType = 1;
       game->hudAlertUntil = millis() + 250;
       playHit();
     }
@@ -1413,38 +1417,36 @@ void fireWeapon() {
 
 // -------------------- Game graphics --------------------
 
-// HD44780 LCD supports exactly 8 custom characters (slots 0..7):
-//   0..2 = top-row partial wall heights (2, 4, 6 rows growing up from bottom)
-//   3..5 = bottom-row partial wall heights (2, 4, 6 rows growing down from top)
-//   6    = enemy silhouette
-//   7    = weapon sprite (updated only when lowered/raised/flash changes)
-// Built-in ' ' (0x20) = empty, 0xFF = full solid wall.
-// Bold full-width 5x8 enemy sprite shared between slot 6 and weapon composite.
-static const uint8_t ENEMY_CHAR[8] PROGMEM = {
-  0x1B, 0x1F, 0x15, 0x1F, 0x1F, 0x0E, 0x1B, 0x11
+// Three kinds of enemy, each in its own custom character slot.
+static const uint8_t ENEMY_ART[3][8] PROGMEM = {
+  { 0x11, 0x1B, 0x1F, 0x15, 0x1F, 0x11, 0x0E, 0x00 },  // demon: horns, grin
+  { 0x0E, 0x1F, 0x15, 0x15, 0x1F, 0x1F, 0x1F, 0x15 },  // ghost: wavy bottom
+  { 0x0E, 0x1F, 0x15, 0x15, 0x1F, 0x0E, 0x0A, 0x00 }   // skull: white on black
 };
+const uint8_t ENEMY_SLOT[3] = { 2, 5, 6 };
 
 void loadGameChars() {
-  static const uint8_t CHARS[6][8] PROGMEM = {
-    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x1F }, // 0: top wall 2
-    { 0x00, 0x00, 0x00, 0x00, 0x1F, 0x1F, 0x1F, 0x1F }, // 1: top wall 4
-    { 0x00, 0x00, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F }, // 2: top wall 6
-    { 0x1F, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, // 3: bottom wall 2
-    { 0x1F, 0x1F, 0x1F, 0x1F, 0x00, 0x00, 0x00, 0x00 }, // 4: bottom wall 4
-    { 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x00, 0x00 }  // 5: bottom wall 6
+  static const uint8_t CHARS[4][8] PROGMEM = {
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F, 0x1F },  // slot 0: top, 2 high
+    { 0x00, 0x00, 0x00, 0x00, 0x1F, 0x1F, 0x1F, 0x1F },  // slot 1: top, 4 high
+    { 0x1F, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },  // slot 3: bottom, 2 high
+    { 0x1F, 0x1F, 0x1F, 0x1F, 0x00, 0x00, 0x00, 0x00 }   // slot 4: bottom, 4 high
   };
+  static const uint8_t SLOTS[4] = { 0, 1, 3, 4 };
 
   uint8_t buf[8];
-  for (uint8_t slot = 0; slot < 6; slot++) {
+  for (uint8_t i = 0; i < 4; i++) {
     for (uint8_t r = 0; r < 8; r++) {
-      buf[r] = pgm_read_byte(&CHARS[slot][r]);
+      buf[r] = pgm_read_byte(&CHARS[i][r]);
     }
-    lcd.createChar(slot, buf);
+    lcd.createChar(SLOTS[i], buf);
   }
-  for (uint8_t r = 0; r < 8; r++) {
-    buf[r] = pgm_read_byte(&ENEMY_CHAR[r]);
+  for (uint8_t i = 0; i < 3; i++) {
+    for (uint8_t r = 0; r < 8; r++) {
+      buf[r] = pgm_read_byte(&ENEMY_ART[i][r]);
+    }
+    lcd.createChar(ENEMY_SLOT[i], buf);
   }
-  lcd.createChar(6, buf);
   game->lastWeaponState = 255;
 }
 
@@ -1452,37 +1454,37 @@ int snapWallHeight(int h) {
   if (h <= 0) return 0;
   if (h <= 2) return 2;
   if (h <= 4) return 4;
-  if (h <= 6) return 6;
   return 8;
 }
 
-void updateWeaponChar(int wallH, bool enemyBehind) {
+// enemy: 0 = none, 1..3 = which kind is behind the gun
+void updateWeaponChar(int wallH, uint8_t enemy, bool aimLocked) {
   unsigned long now = millis();
-  bool raised = now < game->weaponRaisedUntil;
-  uint8_t state = 0; // lowered
+  bool raised = (long)(game->weaponRaisedUntil - now) > 0;
+  uint8_t state = 0;
   if (raised) {
-    state = ((game->weaponRaisedUntil - now) > 110) ? 2 : 1; // flash or raised
+    state = ((long)(game->weaponRaisedUntil - now) > 105) ? 2 : 1;
   }
 
-  // Snap to the exact same 0/2/4/6/8 wall heights as wallChar() so col 6 aligns cleanly.
   int snappedH = snapWallHeight(wallH);
-  uint8_t key = (uint8_t)((state << 5) | (enemyBehind ? 0x10 : 0) | snappedH);
+  uint8_t key = (uint8_t)((state << 6) | (aimLocked ? 0x20 : 0) | ((enemy & 2) ? 0x10 : 0) | (enemy & 1) | snappedH);
   if (key == game->lastWeaponState) return;
   game->lastWeaponState = key;
 
-  // Centered triangle weapon.
   static const uint8_t WEAPON_FRAMES[3][8] PROGMEM = {
-    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x0E, 0x1F }, // 0: lowered
-    { 0x00, 0x00, 0x00, 0x04, 0x0E, 0x1F, 0x00, 0x00 }, // 1: raised
-    { 0x00, 0x04, 0x00, 0x04, 0x0E, 0x1F, 0x00, 0x00 }  // 2: raised + flash
+    { 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x0E, 0x1F },
+    { 0x00, 0x00, 0x00, 0x04, 0x0E, 0x1F, 0x00, 0x00 },
+    { 0x00, 0x04, 0x00, 0x04, 0x0E, 0x1F, 0x00, 0x00 }
   };
 
   uint8_t buf[8];
   for (uint8_t r = 0; r < 8; r++) {
-    uint8_t bg = enemyBehind ? pgm_read_byte(&ENEMY_CHAR[r]) : ((r < snappedH) ? 0x1F : 0x00);
+    uint8_t bg = (r < snappedH) ? 0x1F : 0x00;
+    if (enemy) bg = pgm_read_byte(&ENEMY_ART[enemy - 1][r]);
     uint8_t w = pgm_read_byte(&WEAPON_FRAMES[state][r]);
+    // Subtle target-lock reticle dot at top of weapon column when aimed at a shootable enemy
+    if (aimLocked && !raised && r == 1) w |= 0x04;
     uint8_t wBelow = (r < 7) ? pgm_read_byte(&WEAPON_FRAMES[state][r + 1]) : 0;
-    // Clean 1px gap horizontally and above the weapon so it never merges into the wall.
     uint8_t halo = w | (w << 1) | (w >> 1) | wBelow;
     buf[r] = (uint8_t)(((bg & ~halo) | w) & 0x1F);
   }
@@ -1491,55 +1493,70 @@ void updateWeaponChar(int wallH, bool enemyBehind) {
 
 uint8_t wallChar(int h, bool isTopRow) {
   if (h <= 0) return ' ';
-  if (h >= 7) return 0xFF;
+  if (h >= 5) return 0xFF;
   if (h <= 2) return isTopRow ? 0 : 3;
-  if (h <= 4) return isTopRow ? 1 : 4;
-  return isTopRow ? 2 : 5;
+  return isTopRow ? 1 : 4;
 }
 
 void renderHud() {
-  char buf[5];
-  bool alertActive = (millis() < game->hudAlertUntil);
+  bool alertActive = (long)(game->hudAlertUntil - millis()) > 0;
 
-  // Top-right 4 chars (cols 12..15): Health, or briefly Armor on damage/kill.
-  if (alertActive && (game->hudAlertType == 2 || game->hudAlertType == 3)) {
-    snprintf_P(buf, sizeof(buf), PSTR("A%3d"), (int)game->armor);
-  } else {
-    snprintf_P(buf, sizeof(buf), PSTR("H%3d"), (int)game->gameHealth);
-  }
   lcd.setCursor(12, 0);
-  lcd.print(buf);
+  if (alertActive && (game->hudAlertType == 2 || game->hudAlertType == 3 || game->hudAlertType == 4)) {
+    lcd.print('A');
+    print3Right(game->armor);
+  } else if (game->gameHealth <= 25 && ((millis() >> 8) & 1)) {
+    lcd.print(F("!LOW"));
+  } else {
+    lcd.print('H');
+    print3Right(game->gameHealth);
+  }
 
-  // Bottom-right 4 chars (cols 12..15): Countdown, hit/kill alert, or Kills.
+  lcd.setCursor(12, 1);
   if (!game->enemiesSpawned) {
     int secondsLeft = 5 - (int)((millis() - game->roundStartAt) / 1000);
     if (secondsLeft < 0) secondsLeft = 0;
-    snprintf_P(buf, sizeof(buf), PSTR(" %ds "), secondsLeft);
+    lcd.print(' ');
+    lcd.print(secondsLeft);
+    lcd.print(F("s "));
+  } else if (alertActive && game->hudAlertType == 4) {
+    int n = lcd.print((unsigned)game->streak);
+    n += lcd.print(F("x!"));
+    while (n++ < 4) lcd.print(' ');
+  } else if (alertActive && game->hudAlertType == 2) {
+    lcd.print(F("KILL"));
   } else if (alertActive && game->hudAlertType == 1) {
-    strcpy_P(buf, PSTR("HIT!"));
+    lcd.print(F("HIT!"));
   } else if (alertActive && game->hudAlertType == 3) {
-    strcpy_P(buf, PSTR("OW! "));
+    lcd.print(F("OW! "));
   } else {
-    snprintf_P(buf, sizeof(buf), PSTR("K%3d"), (int)game->killsThisRound);
+    lcd.print('K');
+    print3Right(game->killsThisRound);
   }
-  lcd.setCursor(12, 1);
-  lcd.print(buf);
 }
 
 void renderGame() {
   if (game->roundWon || game->playerDead || game->gameFinished) {
     if (!game->endScreenVisible) {
       lcd.clear();
+      lcd.setCursor(0, 0);
       if (game->playerDead) {
-        printLine_P(0, PSTR("YOU LOSE!"));
+        int n = lcd.print(F("DEAD! R"));
+        n += lcd.print((unsigned)game->currentRound);
+        n += lcd.print(F(" K"));
+        n += lcd.print((unsigned)game->killsThisRound);
+        padRow(n);
         printLine_P(1, PSTR("Click=again"));
       } else if (game->gameFinished) {
-        printLine_P(0, PSTR("GAME COMPLETE"));
+        int n = lcd.print(F("VICTORY! H"));
+        n += lcd.print((int)game->gameHealth);
+        padRow(n);
         printLine_P(1, PSTR("Click=again"));
       } else {
-        char line[17];
-        snprintf_P(line, sizeof(line), PSTR("ROUND %u WIN!"), (unsigned)game->currentRound);
-        printLine(0, line);
+        int n = lcd.print('R');
+        n += lcd.print((unsigned)game->currentRound);
+        n += lcd.print(F(" CLEAR!"));
+        padRow(n);
         printLine_P(1, PSTR("Click=next"));
       }
       game->endScreenVisible = true;
@@ -1554,19 +1571,20 @@ void renderGame() {
   const int WEAPON_COL = GAME_COLS / 2;
   uint8_t topRow[GAME_COLS];
   uint8_t botRow[GAME_COLS];
+  float colEnemyDist[GAME_COLS];
   int weaponWallH = 0;
 
   for (int col = 0; col < GAME_COLS; col++) {
-    // Cast ray at exact column center.
-    float angleOffset = -FOV * 0.5 + (col + 0.5) * (FOV / GAME_COLS);
+    float angleOffset = -FOV * 0.5f + (col + 0.5f) * (FOV / GAME_COLS);
     float rawDistance = castRay(degreesToRadians(game->playerDirection + angleOffset));
+    colEnemyDist[col] = VIEW_DISTANCE + 1.0f;
 
     int h = 0;
     if (rawDistance < VIEW_DISTANCE) {
       float distance = rawDistance * cos(degreesToRadians(angleOffset));
-      if (distance < 0.05) distance = 0.05;
-      h = (int)(6.0 / (distance + 0.15));
-      if (h < 1) h = 1; // Never let a wall within VIEW_DISTANCE vanish.
+      if (distance < 0.05f) distance = 0.05f;
+      h = (int)(6.0f / (distance + 0.15f));
+      if (h < 1) h = 1;
       if (h > 8) h = 8;
     }
 
@@ -1578,42 +1596,54 @@ void renderGame() {
     botRow[col] = wallChar(h, false);
   }
 
-  bool enemyAtWeapon = false;
+  uint8_t enemyAtWeapon = 0;
+  bool aimLocked = false;
 
   if (game->enemiesSpawned) {
     for (int i = 0; i < MAX_ENEMIES; i++) {
-      if (!game->enemies[i].active) continue;
+      Enemy& e = game->enemies[i];
+      if (!e.active) continue;
 
-      float dx = game->enemies[i].x - game->playerX;
-      float dy = game->enemies[i].y - game->playerY;
+      bool flashing = (e.flashFrames > 0);
+      if (e.flashFrames > 0) e.flashFrames--;
+
+      float dx = e.x - game->playerX;
+      float dy = e.y - game->playerY;
       float distance = sqrt(dx * dx + dy * dy);
-      float enemyAngle = atan2(dy, dx) * 180.0 / PI;
+      float enemyAngle = atan2(dy, dx) * 180.0f / PI;
       float relative = enemyAngle - game->playerDirection;
 
-      while (relative > 180) relative -= 360;
-      while (relative < -180) relative += 360;
+      while (relative > 180.0f) relative -= 360.0f;
+      while (relative < -180.0f) relative += 360.0f;
 
-      if (fabs(relative) >= FOV / 2 || distance >= VIEW_DISTANCE) {
+      if (fabs(relative) >= FOV * 0.5f || distance >= VIEW_DISTANCE) {
         continue;
       }
 
-      int col = (int)((relative + FOV / 2) * GAME_COLS / FOV);
+      int col = (int)((relative + FOV * 0.5f) * GAME_COLS / FOV);
       if (col < 0 || col >= GAME_COLS) continue;
 
-      // Cast directly to the enemy's angle so a nearby pillar in the same 5-deg column
-      // can never make a visible enemy disappear.
-      if (distance < castRay(degreesToRadians(enemyAngle)) + 0.45) {
-        botRow[col] = 6;
-        if (col == WEAPON_COL) {
-          enemyAtWeapon = true;
+      // Ray straight at this enemy, so a wall edge in the column cannot hide it.
+      if (castRay(degreesToRadians(enemyAngle)) > distance - 0.1f) {
+        if (fabs(relative) <= 12.0f) aimLocked = true;
+
+        // Depth sort: only overwrite if this enemy is closer than any previous one in this column
+        if (distance < colEnemyDist[col]) {
+          colEnemyDist[col] = distance;
+          uint8_t kind = i % 3;
+          // A hit flashes solid white.
+          botRow[col] = flashing ? (uint8_t)0xFF : ENEMY_SLOT[kind];
+          if (col == WEAPON_COL) {
+            enemyAtWeapon = flashing ? 0 : kind + 1;
+          }
         }
       }
     }
   }
 
-  updateWeaponChar(weaponWallH, enemyAtWeapon);
+  game->aimLocked = aimLocked;
+  updateWeaponChar(weaponWallH, enemyAtWeapon, aimLocked);
 
-  // Draw centered triangle weapon (with enemy composited behind it if present).
   botRow[WEAPON_COL] = 7;
 
   lcd.setCursor(0, 0);
@@ -1630,22 +1660,17 @@ void renderGame() {
 
 // -------------------- Game input and flow --------------------
 
-void updateGame(bool pressed) {
+// A full click (press + release) fires once; holding always exits via the
+// main loop's hold handler and never fires the weapon or advances rounds.
+void updateGame(bool clicked) {
   if (!game) return;
-  if (game->roundWon) {
-    if (pressed) {
-      // Wait for release so a held button can still trigger menu exit.
-      gameResultPressPending = true;
-    } else if (gameResultPressPending && buttonReleasedEvent && !buttonHoldTriggered) {
-      gameResultPressPending = false;
-      if (game->currentRound < 10) {
-        beginRound(game->currentRound + 1, false);
-      } else {
-        startGame();
-      }
-    }
-  } else if (buttonReleasedEvent && !buttonHoldTriggered) {
-    if (game->gameFinished || game->playerDead) {
+  updateSfx();
+
+  if (clicked) {
+    if (game->roundWon) {
+      if (game->currentRound < 10) beginRound(game->currentRound + 1, false);
+      else startGame();
+    } else if (game->gameFinished || game->playerDead) {
       startGame();
     } else {
       fireWeapon();
@@ -1653,6 +1678,10 @@ void updateGame(bool pressed) {
   }
 
   unsigned long now = millis();
+  if (game->currentRound == 1 && !game->enemiesSpawned &&
+      now - game->roundStartAt < 750) {
+    return;
+  }
   if (game->lastFrameAt != 0 && now - game->lastFrameAt < FRAME_INTERVAL) {
     return;
   }
@@ -1700,11 +1729,16 @@ void renderSnake() {
   if (snakeGameOver) {
     if (snakeLength == SNAKE_MAX_CELLS) {
       printLine_P(0, PSTR("Snake complete!"));
-      printLine_P(1, PSTR("Click: restart"));
     } else {
       printLine_P(0, PSTR("Snake game over"));
-      printLine_P(1, PSTR("Click: restart"));
     }
+    lcd.setCursor(0, 1);
+    int n = lcd.print(F("Len "));
+    n += lcd.print(snakeLength);
+    n += lcd.print(F(" Best "));
+    n += lcd.print(snakeBestLength);
+    padRow(n);
+    snakeDirty = false;
     return;
   }
 
@@ -1720,11 +1754,13 @@ void renderSnake() {
 
   printLine(0, top);
   printLine(1, bottom);
+  snakeDirty = false;
 }
 
 void startSnake() {
   snakeActive = true;
   snakeGameOver = false;
+  snakeDirty = true;
   snakeLength = 3;
   snakeDirection = 0;
   snakeBody[0] = 7;
@@ -1740,8 +1776,6 @@ void updateSnakeDirection() {
   int y = analogRead(JOY_Y);
   int8_t next = -1;
 
-  // On this joystick the physical horizontal axis is read on JOY_Y,
-  // and the physical vertical axis is read on JOY_X.
   if (y < 350) next = 0;       // physical right
   else if (x > 650) next = 1;  // physical down
   else if (y > 650) next = 2;  // physical left
@@ -1769,6 +1803,10 @@ void stepSnake() {
   for (uint8_t i = 0; i < collisionLimit; i++) {
     if (snakeBody[i] == newHead) {
       snakeGameOver = true;
+      if (snakeLength > snakeBestLength) {
+        snakeBestLength = snakeLength;
+        saveHighScores();
+      }
       return;
     }
   }
@@ -1778,17 +1816,27 @@ void stepSnake() {
   snakeBody[0] = newHead;
 
   if (growing) {
-    if (snakeLength == SNAKE_MAX_CELLS) snakeGameOver = true;
-    else placeSnakeFood();
+    if (snakeLength == SNAKE_MAX_CELLS) {
+      snakeGameOver = true;
+      if (snakeLength > snakeBestLength) {
+        snakeBestLength = snakeLength;
+        saveHighScores();
+      }
+    } else {
+      placeSnakeFood();
+    }
   }
 }
 
-void updateSnake() {
+void updateSnake(bool clicked) {
   if (!snakeActive) return;
 
   if (snakeGameOver) {
-    if (buttonReleasedEvent && !buttonHoldTriggered) startSnake();
-    renderSnake();
+    if (clicked) {
+      startSnake();
+      return;
+    }
+    if (snakeDirty) renderSnake();
     return;
   }
 
@@ -1796,61 +1844,322 @@ void updateSnake() {
   if (millis() - snakeLastStep >= SNAKE_STEP_DELAY) {
     snakeLastStep = millis();
     stepSnake();
+    snakeDirty = true;
   }
-  renderSnake();
+  if (snakeDirty) renderSnake();
+}
+
+// -------------------- Reaction game --------------------
+enum ReactionState : uint8_t { REACT_READY, REACT_WAIT, REACT_GO, REACT_DONE };
+ReactionState reactionState = REACT_READY;
+unsigned long reactionGoAt = 0;
+
+void startReaction() {
+  reactionState = REACT_READY;
+  printLine_P(0, PSTR("Reaction test"));
+  if (reactionBest > 0) {
+    lcd.setCursor(0, 1);
+    int n = lcd.print(F("Best: "));
+    n += lcd.print(reactionBest);
+    n += lcd.print(F(" ms"));
+    padRow(n);
+  } else {
+    printLine_P(1, PSTR("Click: start"));
+  }
+}
+
+void updateReaction(bool clicked) {
+  unsigned long now = millis();
+
+  if (reactionState == REACT_WAIT) {
+    if (clicked) {
+      reactionState = REACT_DONE;
+      printLine_P(0, PSTR("Too soon!"));
+      printLine_P(1, PSTR("Click: again"));
+    } else if ((long)(now - reactionGoAt) >= 0) {
+      reactionState = REACT_GO;
+      printLine_P(0, PSTR("      GO!"));
+      printLine_P(1, PSTR(""));
+      reactionGoAt = millis();
+      playTone(1500, 60);
+    }
+  } else if (reactionState == REACT_GO) {
+    if (clicked) {
+      unsigned long ms = now - reactionGoAt;
+      ms = ms > 25 ? ms - 25 : 0;  // remove the button debounce delay
+      if (ms == 0) ms = 1;         // keep 0 reserved as "no score yet"
+      if (ms > 9999) ms = 9999;
+      if (reactionBest == 0 || ms < reactionBest) {
+        reactionBest = (uint16_t)ms;
+        saveHighScores();
+      }
+      lcd.setCursor(0, 0);
+      int n = lcd.print(F("Time: "));
+      n += lcd.print((unsigned)ms);
+      n += lcd.print(F(" ms"));
+      padRow(n);
+      lcd.setCursor(0, 1);
+      n = lcd.print(F("Best: "));
+      n += lcd.print(reactionBest);
+      n += lcd.print(F(" ms"));
+      padRow(n);
+      reactionState = REACT_DONE;
+    }
+  } else if (clicked) {
+    randomSeed(micros());
+    reactionState = REACT_WAIT;
+    reactionGoAt = now + random(2000, 5000);
+    printLine_P(0, PSTR("Wait..."));
+    printLine_P(1, PSTR(""));
+  }
+}
+
+// -------------------- Jump game --------------------
+uint16_t jumpBlocks = 0;
+uint8_t jumpAir = 0;
+uint8_t jumpGap = 0;
+unsigned int jumpScore = 0;
+unsigned long jumpLastStep = 0;
+bool jumpOver = false;
+const uint8_t JUMP_COLUMN = 2;
+
+void drawJump() {
+  char top[17];
+  char bottom[17];
+  for (uint8_t i = 0; i < 16; i++) {
+    top[i] = ' ';
+    bottom[i] = (jumpBlocks & (1U << i)) ? '#' : ' ';
+  }
+  top[16] = '\0';
+  bottom[16] = '\0';
+
+  char score[7];
+  utoa(jumpScore, score, 10);
+  uint8_t length = strlen(score);
+  memcpy(top + 16 - length, score, length);
+
+  if (jumpAir > 0) top[JUMP_COLUMN] = '@';
+  else bottom[JUMP_COLUMN] = '@';
+
+  printLine(0, top);
+  printLine(1, bottom);
+}
+
+void startJump() {
+  randomSeed(micros());
+  jumpBlocks = 0;
+  jumpAir = 0;
+  jumpGap = 0;
+  jumpScore = 0;
+  jumpOver = false;
+  jumpLastStep = millis();
+  drawJump();
+}
+
+void updateJump(bool clicked) {
+  unsigned long now = millis();
+
+  if (jumpOver) {
+    if (clicked && now - jumpLastStep > 700) startJump();
+    return;
+  }
+
+  if (jumpAir == 0 && (clicked || analogRead(JOY_X) < 350)) {
+    jumpAir = 3;
+    playTone(900, 30);
+    drawJump();
+  }
+
+  unsigned long stepDelay = 300UL - min((unsigned long)jumpScore * 8UL, 160UL);
+  if (now - jumpLastStep < stepDelay) return;
+  jumpLastStep = now;
+
+  if (jumpAir > 0) jumpAir--;
+
+  if (jumpBlocks & (1U << JUMP_COLUMN)) jumpScore++;
+  jumpBlocks >>= 1;
+
+  if (jumpGap > 0) {
+    jumpGap--;
+  } else if (random(4) == 0) {
+    jumpBlocks |= 0x8000U;
+    jumpGap = 4;
+  }
+
+  if (jumpAir == 0 && (jumpBlocks & (1U << JUMP_COLUMN))) {
+    jumpOver = true;
+    if (jumpScore > jumpBest) {
+      jumpBest = (uint16_t)jumpScore;
+      saveHighScores();
+    }
+    playTone(200, 300);
+    lcd.setCursor(0, 0);
+    int n = lcd.print(F("Crash! Score "));
+    n += lcd.print(jumpScore);
+    padRow(n);
+    lcd.setCursor(0, 1);
+    n = lcd.print(F("Best "));
+    n += lcd.print(jumpBest);
+    n += lcd.print(F("  Click"));
+    padRow(n);
+    return;
+  }
+
+  drawJump();
+}
+
+// -------------------- Dice --------------------
+uint8_t dieValue = 1;
+bool dieRolling = false;
+uint8_t dieRollCount = 0;
+unsigned long dieNextRollAt = 0;
+
+void drawDice() {
+  lcd.setCursor(0, 0);
+  int n = lcd.print(F("Dice: [ "));
+  n += lcd.print(dieValue);
+  n += lcd.print(F(" ]"));
+  padRow(n);
+}
+
+void startDice() {
+  randomSeed(micros());
+  dieRolling = false;
+  dieValue = (uint8_t)random(1, 7);
+  drawDice();
+  printLine_P(1, PSTR("Click: roll"));
+}
+
+void updateDice(bool clicked) {
+  if (clicked && !dieRolling) {
+    dieRolling = true;
+    dieRollCount = 0;
+    dieNextRollAt = millis();
+  }
+
+  if (!dieRolling) return;
+
+  unsigned long now = millis();
+  if ((long)(now - dieNextRollAt) < 0) return;
+
+  dieValue = (uint8_t)random(1, 7);
+  dieRollCount++;
+  drawDice();
+
+  if (dieRollCount < 10) {
+    dieNextRollAt = now + 60;
+    playTone(1200, 15);
+  } else {
+    dieRolling = false;
+    printLine_P(1, PSTR("Click: roll"));
+    playTone(1600, 120);
+  }
 }
 
 // -------------------- Main sketch --------------------
 
 void playTone(unsigned int freq, unsigned long duration) {
-  if (soundOn) tone(BUZZER_PIN, freq, duration);
+  tone(BUZZER_PIN, freq, duration);
 }
-void playShoot()  { playTone(1400, 40); }
-void playHit()    { playTone(700, 80); }
-void playKill()   { playTone(1000, 150); }
-void playDamage() { playTone(200, 150); }
-void playWin()    { playTone(880, 300); }
+// Non-blocking multi-note SFX sequencer (zero delay(), priority-aware, PROGMEM tables)
+static const uint16_t SFX_DATA[][2] PROGMEM = {
+  // 0: shoot (3)
+  {1600, 18}, {720, 20}, {290, 26},
+  // 3: hit (2)
+  {920, 28}, {1340, 42},
+  // 5: kill (3)
+  {620, 45}, {980, 55}, {1480, 90},
+  // 8: damage (2)
+  {190, 70}, {120, 95},
+  // 10: win (4)
+  {523, 90}, {659, 90}, {784, 90}, {1047, 220},
+  // 14: death (3)
+  {330, 140}, {262, 160}, {165, 320}
+};
+
+void startSfxP(uint8_t priority, uint8_t offset, uint8_t count) {
+  if (sfxIndex < sfxCount && priority < sfxPriority) return;
+  if (count > SFX_MAX_STEPS) count = SFX_MAX_STEPS;
+  for (uint8_t i = 0; i < count; i++) {
+    sfxFreqs[i] = pgm_read_word(&SFX_DATA[offset + i][0]);
+    sfxDurs[i] = pgm_read_word(&SFX_DATA[offset + i][1]);
+  }
+  sfxCount = count;
+  sfxIndex = 0;
+  sfxPriority = priority;
+  sfxNextAt = 0;
+  updateSfx();
+}
+
+void updateSfx() {
+  if (sfxIndex >= sfxCount) {
+    sfxPriority = 0;
+    return;
+  }
+  unsigned long now = millis();
+  if (sfxNextAt != 0 && (long)(now - sfxNextAt) < 0) return;
+  tone(BUZZER_PIN, sfxFreqs[sfxIndex], sfxDurs[sfxIndex]);
+  sfxNextAt = now + sfxDurs[sfxIndex] + 10;
+  sfxIndex++;
+}
+
+void playShoot()  { startSfxP(1, 0, 3); }
+void playHit()    { startSfxP(2, 3, 2); }
+void playKill()   { startSfxP(3, 5, 3); }
+void playDamage() { startSfxP(3, 8, 2); }
+void playWin()    { startSfxP(4, 10, 4); }
+void playDeath()  { startSfxP(4, 14, 3); }
 
 void stopSong() {
   songPlaying = false;
   noTone(BUZZER_PIN);
+  soundsDirty = true;
 }
 
 void startSong() {
   songPlaying = true;
   songNote = 0;
   noteEndAt = 0;
+  soundsDirty = true;
 }
 
 void drawSoundsScreen() {
-  char line[17];
+  char name[14];
+  const char* namePtr = (const char*)pgm_read_ptr(&SONG_SHORT_NAMES[songIndex]);
+  strncpy_P(name, namePtr, sizeof(name) - 1);
+  name[sizeof(name) - 1] = '\0';
+
+  lcd.setCursor(0, 0);
+  int n = 0;
   if (songPlaying) {
-    snprintf(line, sizeof(line), "%s", SONG_SHORT_NAMES[songIndex]);
+    n = lcd.print(name);
   } else if (soundNameVisible) {
-    snprintf(line, sizeof(line), "> %s", SONG_SHORT_NAMES[songIndex]);
+    n = lcd.print(F("> "));
+    n += lcd.print(name);
   } else {
-    snprintf(line, sizeof(line), "> ");
+    n = lcd.print(F("> "));
   }
-  printLine(0, line);
+  padRow(n);
   printLine_P(1, songPlaying ? PSTR("Playing...") : PSTR("Push to play"));
+  soundsDirty = false;
 }
 
 void updateSongPlayback() {
   if (!songPlaying) return;
-  if (millis() < noteEndAt) return;
+  if ((long)(millis() - noteEndAt) < 0) return;
   const Song& s = SONGS[songIndex];
   if (songNote >= s.count) {
     stopSong();
     return;
   }
-  uint16_t freq = pgm_read_word(&s.notes[songNote * 2]);
-  uint16_t dur = pgm_read_word(&s.notes[songNote * 2 + 1]);
+  uint8_t packed = pgm_read_byte(&s.notes[songNote]);
+  uint16_t freq = pgm_read_word(&NOTE_FREQS[packed >> 4]);
+  uint16_t dur = pgm_read_word(&NOTE_DURS[packed & 0x0F]);
   tone(BUZZER_PIN, freq, dur);
   noteEndAt = millis() + dur + 40;
   songNote++;
 }
 
-// Up or right = next song, down or left = previous. Repeats when held.
 void updateSoundsScreen() {
   int direction = menuClockJoystickStep();
   int next = (int)songIndex + direction;
@@ -1860,13 +2169,13 @@ void updateSoundsScreen() {
     songIndex = (uint8_t)next;
     soundNameVisible = true;
     soundLastBlink = millis();
-    drawSoundsScreen();
+    soundsDirty = true;
   }
 
   if (millis() - soundLastBlink >= 500) {
     soundLastBlink = millis();
     soundNameVisible = !soundNameVisible;
-    drawSoundsScreen();
+    soundsDirty = true;
   }
 }
 
@@ -1876,20 +2185,20 @@ void updateClockScreen() {
 
   lastClockMinute = current.minute;
 
-  char line[6];
-  snprintf(line, sizeof(line), "%02u:%02u",
-           (unsigned)current.hour, (unsigned)current.minute);
   printLine_P(0, PSTR("Clock"));
-  printLine(1, line);
+  lcd.setCursor(0, 1);
+  print2Digit(current.hour);
+  lcd.print(':');
+  print2Digit(current.minute);
+  padRow(5);
 }
 
 void openGameItem() {
   inGameMenu = false;
-  gameMenuPressPending = false;
   unloadAllApps();
 
   if (gameMenuSelected == 0) {
-    game = new GameState();
+    game = new (appMemory) GameState();
     if (!game) {
       showMenu();
       return;
@@ -1897,8 +2206,14 @@ void openGameItem() {
     startGame();
     printLine_P(0, PSTR("Game loading"));
     printLine_P(1, PSTR("Enemies in 5s"));
-  } else {
+  } else if (gameMenuSelected == 1) {
     startSnake();
+  } else if (gameMenuSelected == 2) {
+    startReaction();
+  } else if (gameMenuSelected == 3) {
+    startJump();
+  } else {
+    startDice();
   }
 }
 
@@ -1911,18 +2226,26 @@ void updateLightMeter() {
   if (millis() - lastLightAt < 300) return;
   lastLightAt = millis();
 
-  int a = map(analogRead(LIGHT_PIN_A), 0, 1023, 0, 100);
-  int b = map(analogRead(LIGHT_PIN_B), 0, 1023, 0, 100);
+  int a = (int)((analogRead(LIGHT_PIN_A) * 25UL) >> 8);
+  int b = (int)((analogRead(LIGHT_PIN_B) * 25UL) >> 8);
   int average = (a + b) / 2;
+  if (average > 100) average = 100;
 
-  const char* label = "Bright";
-  if (average < 25) label = "Dark";
-  else if (average < 60) label = "Dim";
+  static uint8_t lightBand = 1; // 0=Dark, 1=Dim, 2=Bright (with +/-3% hysteresis)
+  if (lightBand == 0 && average >= 28) lightBand = 1;
+  else if (lightBand == 1 && average < 22) lightBand = 0;
+  else if (lightBand == 1 && average >= 63) lightBand = 2;
+  else if (lightBand == 2 && average < 57) lightBand = 1;
 
-  char line[17];
   printLine_P(0, PSTR("Light meter"));
-  snprintf(line, sizeof(line), "Avg %d%% %s", average, label);
-  printLine(1, line);
+  lcd.setCursor(0, 1);
+  int n = lcd.print(F("Avg "));
+  n += lcd.print(average);
+  n += lcd.print(F("% "));
+  if (lightBand == 0) n += lcd.print(F("Dark"));
+  else if (lightBand == 1) n += lcd.print(F("Dim"));
+  else n += lcd.print(F("Bright"));
+  padRow(n);
 }
 
 void openItem() {
@@ -1930,7 +2253,7 @@ void openItem() {
   unloadAllApps();
 
   if (selected == 0) {
-    dist = new DistanceState();
+    dist = new (appMemory) DistanceState();
     if (!dist) {
       showMenu();
       return;
@@ -1946,20 +2269,22 @@ void openItem() {
     soundNameVisible = true;
     soundLastBlink = millis();
     stopSong();
-    drawSoundsScreen();
+    soundsDirty = true;
   } else if (selected == 3) {
     showGameMenu();
-  } else if (selected == 4) {
+  } else {
     clockSelected = 0;
     showClockMenu();
-  } else {
-    char buf[17];
-    const char* ptr = (const char*)pgm_read_ptr(&MENU_ITEMS[selected]);
-    strncpy_P(buf, ptr, 16);
-    buf[16] = '\0';
-    printLine(0, buf);
-    printLine_P(1, PSTR("Coming soon"));
   }
+}
+
+void showBootScreen() {
+  printLine_P(0, PSTR("     Cortex"));
+  printLine_P(1, PSTR("   Multitool"));
+  playTone(880, 100);
+  delay(150);
+  playTone(1320, 150);
+  delay(1500);
 }
 
 void setup() {
@@ -1968,33 +2293,39 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
   lcd.begin(16, 2);
+  loadHighScores();
   clock.begin();
+  showBootScreen();
   showMenu();
 }
 
 void loop() {
+  if (handleAlarm()) return;
+
   bool pressed = buttonPressed();
 
+  // Click model: a press arms a click; only the matching release fires it.
   if (pressed) {
     buttonDownAt = millis();
-    buttonHoldTriggered = false;
+    clickPending = true;
   }
   if (buttonState == HIGH) {
     buttonDownAt = 0;
+  }
+  clicked = false;
+  if (buttonReleasedEvent) {
+    if (clickPending) clicked = true;
+    clickPending = false;
   }
 
   if (inMenu) {
     if (buttonState == LOW && buttonDownAt != 0 &&
         millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
-      buttonHoldTriggered = true;
-      mainMenuPressPending = false;
+      clickPending = false;  // a hold is not a click
       return;
     }
 
-    if (pressed) {
-      mainMenuPressPending = true;
-    } else if (buttonReleasedEvent && mainMenuPressPending && !buttonHoldTriggered) {
-      mainMenuPressPending = false;
+    if (clicked) {
       openItem();
     } else {
       updateMenu();
@@ -2005,16 +2336,12 @@ void loop() {
   if (inGameMenu) {
     if (buttonState == LOW && buttonDownAt != 0 &&
         millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
-      buttonHoldTriggered = true;
-      gameMenuPressPending = false;
+      clickPending = false;
       showMenu();
       return;
     }
 
-    if (pressed) {
-      gameMenuPressPending = true;
-    } else if (buttonReleasedEvent && gameMenuPressPending && !buttonHoldTriggered) {
-      gameMenuPressPending = false;
+    if (clicked) {
       openGameItem();
     } else {
       updateGameMenu();
@@ -2025,16 +2352,12 @@ void loop() {
   if (inClockMenu) {
     if (buttonState == LOW && buttonDownAt != 0 &&
         millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
-      buttonHoldTriggered = true;
-      clockMenuPressPending = false;
+      clickPending = false;
       showMenu();
       return;
     }
 
-    if (pressed) {
-      clockMenuPressPending = true;
-    } else if (clockMenuPressPending && buttonReleasedEvent && !buttonHoldTriggered) {
-      clockMenuPressPending = false;
+    if (clicked) {
       openClockItem();
     } else {
       updateClockMenu();
@@ -2044,11 +2367,7 @@ void loop() {
 
   if (buttonState == LOW && buttonDownAt != 0 &&
       millis() - buttonDownAt >= BUTTON_HOLD_TO_EXIT) {
-    buttonHoldTriggered = true;
-    gameResultPressPending = false;
-    clockToolPressPending = false;
-    soundPressPending = false;
-    mainMenuPressPending = false;
+    clickPending = false;
     if (selected == 3) {
       unloadAllApps();
       showGameMenu();
@@ -2061,17 +2380,13 @@ void loop() {
   }
 
   if (selected == 2) {
-    if (pressed) {
-      soundPressPending = true;
-    } else if (buttonReleasedEvent && soundPressPending && !buttonHoldTriggered) {
-      soundPressPending = false;
+    if (clicked) {
       if (songPlaying) stopSong();
       else startSong();
-      drawSoundsScreen();
     }
     updateSoundsScreen();
     updateSongPlayback();
-    drawSoundsScreen();
+    if (soundsDirty) drawSoundsScreen();
     return;
   }
 
@@ -2083,9 +2398,12 @@ void loop() {
   if (selected == 0) {
     updateDistance();
   } else if (selected == 3) {
-    if (snakeActive) updateSnake();
-    else updateGame(pressed);
+    if (gameMenuSelected == 0) updateGame(clicked);
+    else if (gameMenuSelected == 1) updateSnake(clicked);
+    else if (gameMenuSelected == 2) updateReaction(clicked);
+    else if (gameMenuSelected == 3) updateJump(clicked);
+    else updateDice(clicked);
   } else if (selected == 4) {
-    updateClockTool(pressed);
+    updateClockTool(clicked);
   }
 }
